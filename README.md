@@ -16,8 +16,10 @@ In this guide:
 ## Installation
 
 ```
-dotnet add package Cronitor
+dotnet add package Cronitor.Sdk
 ```
+
+The package id is `Cronitor.Sdk`; the namespace is `Cronitor`.
 
 The package targets `netstandard2.0` and `net8.0`.
 
