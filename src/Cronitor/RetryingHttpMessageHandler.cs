@@ -1,0 +1,71 @@
+using System;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Cronitor;
+
+/// <summary>
+/// Retries requests that fail with a connection error or a 5xx response, using
+/// exponential backoff (<c>backoff * 2^attempt</c>, 0.3s base by default).
+/// </summary>
+public sealed class RetryingHttpMessageHandler : DelegatingHandler
+{
+    /// <summary>Creates the handler around <paramref name="innerHandler"/>.</summary>
+    public RetryingHttpMessageHandler(HttpMessageHandler innerHandler, int retries = 3, TimeSpan? backoff = null)
+        : base(innerHandler)
+    {
+        if (retries < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(retries));
+        }
+
+        Retries = retries;
+        Backoff = backoff ?? TimeSpan.FromMilliseconds(300);
+    }
+
+    /// <summary>Maximum number of retries after the first attempt.</summary>
+    public int Retries { get; }
+
+    /// <summary>Base delay; doubled on every retry.</summary>
+    public TimeSpan Backoff { get; }
+
+    /// <inheritdoc />
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            HttpResponseMessage? response = null;
+            Exception? failure = null;
+            try
+            {
+                response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if ((int)response.StatusCode < 500 || attempt >= Retries)
+                {
+                    return response;
+                }
+            }
+            catch (HttpRequestException ex)
+            {
+                failure = ex;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // HttpClient.Timeout surfaces as a TaskCanceledException; treat like a connection error.
+                failure = new HttpRequestException("The request timed out.");
+            }
+
+            if (failure is not null && attempt >= Retries)
+            {
+                throw failure;
+            }
+
+            response?.Dispose();
+            var delay = TimeSpan.FromTicks(Backoff.Ticks * (1L << attempt));
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+}
