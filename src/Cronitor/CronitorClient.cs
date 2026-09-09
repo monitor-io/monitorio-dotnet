@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -20,6 +21,12 @@ public sealed class CronitorClient : IDisposable
 {
     /// <summary>User-Agent header sent with every request.</summary>
     public const string UserAgent = "cronitor-dotnet";
+
+    internal static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -148,6 +155,89 @@ public sealed class CronitorClient : IDisposable
         }
 
         return monitors;
+    }
+
+    /// <summary>
+    /// Creates or updates monitors. Each element is serialised to JSON (dictionaries as-is,
+    /// object properties in snake_case) and sent as <c>{"monitors": [...]}</c>. With
+    /// <paramref name="rollback"/> the API validates the monitors without saving them.
+    /// </summary>
+    /// <exception cref="ApiValidationException">The API rejected the monitors (HTTP 400).</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<IReadOnlyList<Monitor>> PutAsync(IEnumerable<object> monitors, bool rollback = false, CancellationToken cancellationToken = default)
+    {
+        if (monitors is null)
+        {
+            throw new ArgumentNullException(nameof(monitors));
+        }
+
+        var payload = new Dictionary<string, object?> { ["monitors"] = monitors };
+        if (rollback)
+        {
+            payload["rollback"] = true;
+        }
+
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+        var body = await PutRawAsync(MonitorApiUrl(), json, "application/json", cancellationToken).ConfigureAwait(false);
+        return WrapMonitors(body);
+    }
+
+    /// <summary>
+    /// Creates or updates monitors from a YAML-shaped document with top-level <c>jobs</c>,
+    /// <c>checks</c> and <c>heartbeats</c> keys, and returns the document the API sent back.
+    /// </summary>
+    /// <exception cref="ApiValidationException">The API rejected the monitors (HTTP 400).</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<Dictionary<string, object?>> PutYamlAsync(IDictionary<string, object?> config, bool rollback = false, CancellationToken cancellationToken = default)
+    {
+        if (config is null)
+        {
+            throw new ArgumentNullException(nameof(config));
+        }
+
+        var payload = new Dictionary<string, object?>(config);
+        if (rollback)
+        {
+            payload["rollback"] = true;
+        }
+
+        var yaml = Yaml.Serialize(payload);
+        var body = await PutRawAsync(MonitorApiUrl(suffix: ".yaml"), yaml, "application/yaml", cancellationToken).ConfigureAwait(false);
+        return Yaml.ParseDocument(body);
+    }
+
+    /// <summary>Downloads every monitor of the account as a YAML document.</summary>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<string> AsYamlAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = Request(HttpMethod.Get, MonitorApiUrl(suffix: ".yaml"), Options.ApiKey, Options.ApiVersion, authenticated: true);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/yaml"));
+        using var response = await SendAsync(request, Options.Timeout, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await UnexpectedAsync(response, "Unexpected error fetching monitors as YAML").ConfigureAwait(false);
+        }
+
+        return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+    }
+
+    private async Task<string> PutRawAsync(string url, string content, string contentType, CancellationToken cancellationToken)
+    {
+        using var request = Request(HttpMethod.Put, url, Options.ApiKey, Options.ApiVersion, authenticated: true);
+        request.Content = new StringContent(content, Encoding.UTF8, contentType);
+        using var response = await SendAsync(request, Options.Timeout, cancellationToken).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            throw new ApiValidationException(body);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await UnexpectedAsync(response, "Unexpected error saving monitors").ConfigureAwait(false);
+        }
+
+        return body;
     }
 
     /// <inheritdoc />
