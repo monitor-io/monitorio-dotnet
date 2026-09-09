@@ -17,7 +17,7 @@ namespace Cronitor;
 /// Entry point of the Cronitor library. Holds the package configuration and the HTTP
 /// pipeline, and hands out <see cref="Monitor"/> instances.
 /// </summary>
-public sealed class CronitorClient : IDisposable
+public sealed partial class CronitorClient : IDisposable
 {
     /// <summary>User-Agent header sent with every request.</summary>
     public const string UserAgent = "cronitor-dotnet";
