@@ -308,6 +308,19 @@ Per-monitor overrides are available as well: `cronitor.Monitor("key", apiKey: ".
 
 Requests are retried up to 3 times with exponential backoff (0.3s base) on connection errors and 5xx responses. Logging goes through an optional `Microsoft.Extensions.Logging.ILogger` passed to the client (`new CronitorClient(options, logger: logger)`). For tests, pass your own `HttpMessageHandler` and override `PingBaseUrl` / `MonitorApiBaseUrl` on the options to point at a local server.
 
+#### Bring your own HttpClient
+
+You can hand the client an existing `HttpClient`, for example one from `IHttpClientFactory`. In that case the client does not add its retry handler; retries only apply if your pipeline includes `RetryingHttpMessageHandler`:
+
+```csharp
+services.AddHttpClient("cronitor")
+    .AddHttpMessageHandler(() => new RetryingHttpMessageHandler(retries: 3, backoff: TimeSpan.FromMilliseconds(300)));
+
+var cronitor = new CronitorClient(httpClientFactory.CreateClient("cronitor"), options);
+```
+
+The default constructor wires the retry handler in for you.
+
 ## Roadmap
 
 - Hangfire integration (automatic monitors and pings for recurring jobs).

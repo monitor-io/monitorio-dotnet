@@ -13,7 +13,16 @@ public sealed class RetryingHttpMessageHandler : DelegatingHandler
 {
     /// <summary>Creates the handler around <paramref name="innerHandler"/>.</summary>
     public RetryingHttpMessageHandler(HttpMessageHandler innerHandler, int retries = 3, TimeSpan? backoff = null)
-        : base(innerHandler)
+        : this(retries, backoff)
+    {
+        InnerHandler = innerHandler ?? throw new ArgumentNullException(nameof(innerHandler));
+    }
+
+    /// <summary>
+    /// Creates the handler without an inner handler, for pipelines that assign
+    /// <see cref="DelegatingHandler.InnerHandler"/> later, such as <c>IHttpClientFactory</c>.
+    /// </summary>
+    public RetryingHttpMessageHandler(int retries = 3, TimeSpan? backoff = null)
     {
         if (retries < 0)
         {
