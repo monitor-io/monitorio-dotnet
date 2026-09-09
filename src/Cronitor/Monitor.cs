@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -81,6 +84,94 @@ public sealed class Monitor
     /// <summary>Sends a ping with <c>state=ok</c>, manually resetting the monitor to a passing state.</summary>
     public Task<bool> OkAsync(CancellationToken cancellationToken = default) =>
         PingAsync(new PingOptions { State = PingState.Ok }, cancellationToken);
+
+    /// <summary>
+    /// Pauses alerting for the given number of hours (0 resumes). Returns <c>true</c> on success.
+    /// If no API key is configured, logs an error and returns <c>false</c> without sending.
+    /// </summary>
+    /// <exception cref="MonitorNotFoundException">The monitor does not exist.</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<bool> PauseAsync(int hours, CancellationToken cancellationToken = default)
+    {
+        if (hours < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(hours));
+        }
+
+        var apiKey = ApiKey;
+        if (string.IsNullOrEmpty(apiKey))
+        {
+            _client.Logger.LogError("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
+            return false;
+        }
+
+        var url = _client.MonitorApiUrl(Key, $"/pause/{hours.ToString(CultureInfo.InvariantCulture)}");
+        using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: true);
+        using var response = await _client.SendAsync(request, CronitorOptions.PingTimeout, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new MonitorNotFoundException($"Monitor '{Key}' not found");
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await CronitorClient.UnexpectedAsync(response, $"An unexpected error occurred when pausing '{Key}'").ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>Resumes alerting; equivalent to <c>PauseAsync(0)</c>.</summary>
+    public Task<bool> UnpauseAsync(CancellationToken cancellationToken = default) => PauseAsync(0, cancellationToken);
+
+    /// <summary>Deletes the monitor.</summary>
+    /// <exception cref="MonitorNotFoundException">The monitor does not exist.</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task DeleteAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = _client.Request(HttpMethod.Delete, _client.MonitorApiUrl(Key), ApiKey, ApiVersion, authenticated: true);
+        using var response = await _client.SendAsync(request, _client.Options.Timeout, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NoContent || response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new MonitorNotFoundException($"Monitor '{Key}' not found");
+        }
+
+        throw await CronitorClient.UnexpectedAsync(response, $"An unexpected error occurred when deleting '{Key}'").ConfigureAwait(false);
+    }
+
+    /// <summary>Fetches the monitor's configuration and status from the Monitor API.</summary>
+    /// <exception cref="AuthenticationException">No API key is configured.</exception>
+    /// <exception cref="MonitorNotFoundException">The monitor does not exist.</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<MonitorData> FetchAsync(CancellationToken cancellationToken = default)
+    {
+        var apiKey = ApiKey;
+        if (string.IsNullOrEmpty(apiKey))
+        {
+            throw new AuthenticationException("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
+        }
+
+        using var request = _client.Request(HttpMethod.Get, _client.MonitorApiUrl(Key), apiKey, ApiVersion, authenticated: true);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var response = await _client.SendAsync(request, _client.Options.Timeout, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new MonitorNotFoundException($"Monitor '{Key}' not found");
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await CronitorClient.UnexpectedAsync(response, $"An unexpected error occurred when fetching '{Key}'").ConfigureAwait(false);
+        }
+
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        return MonitorData.Parse(body);
+    }
 
     internal List<KeyValuePair<string, string>> BuildPingParameters(PingOptions options)
     {

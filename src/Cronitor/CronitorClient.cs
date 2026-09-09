@@ -114,6 +114,13 @@ public sealed class CronitorClient : IDisposable
         }
     }
 
+    internal static async Task<CronitorApiException> UnexpectedAsync(HttpResponseMessage response, string prefix)
+    {
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        var detail = string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body;
+        return new CronitorApiException($"{prefix}: HTTP {(int)response.StatusCode} {detail}", (int)response.StatusCode);
+    }
+
     internal static string BuildQuery(IEnumerable<KeyValuePair<string, string>> parameters)
     {
         var sb = new StringBuilder();
