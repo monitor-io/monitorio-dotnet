@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -58,6 +59,96 @@ public sealed class CronitorClient : IDisposable
     /// <summary>Creates a <see cref="Monitor"/> handle with optional per-instance overrides.</summary>
     public Monitor Monitor(string key, string? apiKey = null, string? apiVersion = null, string? environment = null) =>
         new(this, key, apiKey, apiVersion, environment);
+
+    /// <summary>
+    /// Lists monitors. With <see cref="ListOptions.Keys"/> each monitor is fetched individually;
+    /// otherwise the filters are sent to the Monitor API with paging.
+    /// </summary>
+    /// <exception cref="AuthenticationException">Keys were given and no API key is configured.</exception>
+    /// <exception cref="MonitorNotFoundException">One of the given keys does not exist.</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<IReadOnlyList<Monitor>> ListAsync(ListOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new ListOptions();
+        var monitors = new List<Monitor>();
+
+        if (options.Keys is not null)
+        {
+            foreach (var key in options.Keys)
+            {
+                var monitor = Monitor(key);
+                await monitor.FetchAsync(cancellationToken).ConfigureAwait(false);
+                monitors.Add(monitor);
+            }
+
+            return monitors;
+        }
+
+        var page = options.Page;
+        while (true)
+        {
+            var result = await FetchPageAsync(options, page, cancellationToken).ConfigureAwait(false);
+            monitors.AddRange(result);
+            if (!options.AutoPaginate || result.Count < options.PageSize)
+            {
+                break;
+            }
+
+            page++;
+        }
+
+        return monitors;
+    }
+
+    private async Task<List<Monitor>> FetchPageAsync(ListOptions options, int page, CancellationToken cancellationToken)
+    {
+        var parameters = new List<KeyValuePair<string, string>>();
+        void Add(string name, string? value)
+        {
+            if (!string.IsNullOrEmpty(value))
+            {
+                parameters.Add(new KeyValuePair<string, string>(name, value!));
+            }
+        }
+
+        Add("type", options.Type);
+        Add("group", options.Group);
+        Add("tag", options.Tag);
+        Add("state", options.State);
+        Add("env", options.Env);
+        Add("search", options.Search);
+        Add("sort", options.Sort);
+        Add("page", page.ToString(CultureInfo.InvariantCulture));
+        Add("pageSize", options.PageSize.ToString(CultureInfo.InvariantCulture));
+
+        using var request = Request(HttpMethod.Get, MonitorApiUrl() + BuildQuery(parameters), Options.ApiKey, Options.ApiVersion, authenticated: true);
+        using var response = await SendAsync(request, Options.Timeout, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await UnexpectedAsync(response, "Unexpected error listing monitors").ConfigureAwait(false);
+        }
+
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        return WrapMonitors(body);
+    }
+
+    internal List<Monitor> WrapMonitors(string json)
+    {
+        var monitors = new List<Monitor>();
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("monitors", out var array))
+        {
+            return monitors;
+        }
+
+        foreach (var element in array.EnumerateArray())
+        {
+            var data = new MonitorData(element);
+            monitors.Add(new Monitor(this, data.Key ?? string.Empty, null, null, null) { Data = data });
+        }
+
+        return monitors;
+    }
 
     /// <inheritdoc />
     public void Dispose()

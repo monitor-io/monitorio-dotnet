@@ -38,6 +38,12 @@ public sealed class Monitor
     /// <summary>The monitor key.</summary>
     public string Key { get; }
 
+    /// <summary>
+    /// The monitor document from the most recent <see cref="FetchAsync"/>, list or put call,
+    /// or <c>null</c> if it has not been loaded yet.
+    /// </summary>
+    public MonitorData? Data { get; internal set; }
+
     /// <summary>Effective API key: the per-instance override, else the client option.</summary>
     public string? ApiKey => _apiKey ?? _client.Options.ApiKey;
 
@@ -170,7 +176,8 @@ public sealed class Monitor
         }
 
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-        return MonitorData.Parse(body);
+        Data = MonitorData.Parse(body);
+        return Data;
     }
 
     internal List<KeyValuePair<string, string>> BuildPingParameters(PingOptions options)
