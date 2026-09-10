@@ -29,7 +29,7 @@ public class PingTests
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Get, req.Method);
         Assert.Equal($"https://cronitor.link/p/{ApiKey}/{Key}", req.Path);
-        Assert.Equal("cronitor-dotnet", req.Header("User-Agent"));
+        Assert.Equal(CronitorClient.UserAgent, req.Header("User-Agent"));
         Assert.Null(req.Message.Headers.Authorization);
     }
 

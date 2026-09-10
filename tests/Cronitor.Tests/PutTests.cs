@@ -57,7 +57,7 @@ public class PutTests
         Assert.StartsWith("application/json", req.ContentType);
         Assert.NotNull(req.Message.Headers.Authorization);
         Assert.Equal("2020-10-01", req.Header("Cronitor-Version"));
-        Assert.Equal("cronitor-dotnet", req.Header("User-Agent"));
+        Assert.Equal(CronitorClient.UserAgent, req.Header("User-Agent"));
 
         using var body = JsonDocument.Parse(req.Body!);
         var root = body.RootElement;

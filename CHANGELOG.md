@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.0.1
+
+- The `User-Agent` header now includes the package version, for example `cronitor-dotnet/1.0.1`.
+- `CronitorClient.UserAgent` is now a static readonly field rather than a const.
+- Added a constructor overload on `RetryingHttpMessageHandler` for `IHttpClientFactory` pipelines.
+
 ## 1.0.0
 
 Initial release.

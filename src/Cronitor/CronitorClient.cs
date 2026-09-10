@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -19,8 +20,19 @@ namespace Cronitor;
 /// </summary>
 public sealed partial class CronitorClient : IDisposable
 {
-    /// <summary>User-Agent header sent with every request.</summary>
-    public const string UserAgent = "cronitor-dotnet";
+    /// <summary>User-Agent header sent with every request, including the package version.</summary>
+    public static readonly string UserAgent = "cronitor-dotnet/" + PackageVersion();
+
+    private static string PackageVersion()
+    {
+        var informational = typeof(CronitorClient).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        var version = informational ?? typeof(CronitorClient).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        var plus = version.IndexOf('+');
+        return plus >= 0 ? version.Substring(0, plus) : version;
+    }
 
     internal static readonly JsonSerializerOptions JsonOptions = new()
     {
