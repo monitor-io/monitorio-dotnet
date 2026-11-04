@@ -10,22 +10,50 @@ on:
       - main
 
 jobs:
-  build:
+  format:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        dotnet-version: ["8.0.x"]
-
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up .NET ${{ matrix.dotnet-version }}
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: ${{ matrix.dotnet-version }}
+          # Format once. Rules differ across SDKs, and only the .NET 10 SDK
+          # can load every TFM the test project multi-targets.
+          dotnet-version: 10.0.x
       - name: Restore
         run: dotnet restore
       - name: Check formatting
         run: dotnet format --verify-no-changes --no-restore
+      # `dotnet test --framework` builds only the library TFM the tests
+      # reference (net8.0). Compile netstandard2.0 here so that surface
+      # still has to build.
+      - name: Build library
+        run: dotnet build src/Cronitor/Cronitor.csproj --no-restore
+
+  build:
+    name: build (${{ matrix.dotnet-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dotnet-version: "8.0.x"
+            framework: "net8.0"
+          - dotnet-version: "9.0.x"
+            framework: "net9.0"
+          - dotnet-version: "10.0.x"
+            framework: "net10.0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          # The test project lists net8.0;net9.0;net10.0. An SDK older than a
+          # listed TFM fails with NETSDK1045 before --framework is applied,
+          # and the test host does not roll forward onto a newer runtime.
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
       - name: Run Tests
-        run: dotnet test --no-restore
+        run: dotnet test --framework ${{ matrix.framework }}
