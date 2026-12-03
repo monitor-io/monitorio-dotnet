@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.0.2
+
+- README documents that `PingOptions.Metrics` accepts any metric name and value.
+
 ## 1.0.1
 
 - The `User-Agent` header now includes the package version, for example `cronitor-dotnet/1.0.1`.
