@@ -96,9 +96,13 @@ await monitor.PingAsync(new PingOptions
         ["duration"] = 100, // how long the job ran (complete|fail only). cronitor will calculate this when not provided
         ["count"] = 4500, // if your job is processing a number of items you can report a count
         ["error_count"] = 10, // the number of errors that occurred while this job was running
+        ["queue_depth"] = 12,
+        ["quality_score"] = 0.97,
     },
 });
 ```
+
+`PingOptions.Metrics` accepts any metric name and value.
 
 `PingAsync` never throws: it returns `true` when the ping was accepted and `false` (logging an error) when no API key is configured or the ping could not be delivered after retries.
 
