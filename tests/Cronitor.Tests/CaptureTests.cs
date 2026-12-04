@@ -280,6 +280,24 @@ public class CaptureTests
     }
 
     [Fact]
+    public void Monitor_captures_are_bound_to_the_monitor_and_its_environment()
+    {
+        using var harness = new CaptureHarness();
+        var monitor = harness.Client.Monitor("import-orders", environment: "staging");
+
+        monitor.CaptureException(new InvalidOperationException("kaboom"), new CaptureOptions { Monitor = "ignored", Series = "run-3" });
+        monitor.CaptureMessage("Import finished with warnings", new CaptureOptions { Level = CaptureLevel.Warning });
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+        Assert.All(envelopes, e => Assert.Equal("import-orders", e.Tag("cronitor.monitor")));
+        Assert.All(envelopes, e => Assert.Equal("staging", e.Event.GetProperty("environment").GetString()));
+        Assert.Equal("run-3", envelopes[0].Tag("cronitor.series"));
+        Assert.True(envelopes[0].Exceptions[0].GetProperty("mechanism").GetProperty("handled").GetBoolean());
+        Assert.Equal("warning", envelopes[1].Event.GetProperty("level").GetString());
+    }
+
+    [Fact]
     public void The_binding_tags_can_be_given_as_tags()
     {
         using var harness = new CaptureHarness();

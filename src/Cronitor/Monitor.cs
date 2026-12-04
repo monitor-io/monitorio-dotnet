@@ -91,6 +91,20 @@ public sealed class Monitor
         }
     }
 
+    /// <summary>
+    /// Sends an exception to Cronitor error tracking, bound to this monitor and its environment.
+    /// <see cref="CaptureOptions.Monitor"/> is ignored. See <see cref="CronitorClient.CaptureException"/>.
+    /// </summary>
+    public string? CaptureException(Exception? exception, CaptureOptions? options = null) =>
+        _client.SendException(exception, options, Key, Environment, CronitorClient.ManualMechanism, handled: true);
+
+    /// <summary>
+    /// Sends a message to Cronitor error tracking, bound to this monitor and its environment.
+    /// <see cref="CaptureOptions.Monitor"/> is ignored. See <see cref="CronitorClient.CaptureMessage"/>.
+    /// </summary>
+    public string? CaptureMessage(string? message, CaptureOptions? options = null) =>
+        _client.SendMessage(message, options, Key, Environment);
+
     /// <summary>Sends a ping with <c>state=ok</c>, manually resetting the monitor to a passing state.</summary>
     public Task<bool> OkAsync(CancellationToken cancellationToken = default) =>
         PingAsync(new PingOptions { State = PingState.Ok }, cancellationToken);
