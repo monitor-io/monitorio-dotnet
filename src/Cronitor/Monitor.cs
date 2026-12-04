@@ -16,6 +16,8 @@ namespace Cronitor;
 /// </summary>
 public sealed class Monitor
 {
+    private static readonly TimeSpan PauseTimeout = TimeSpan.FromSeconds(5);
+
     private readonly CronitorClient _client;
     private readonly string? _apiKey;
     private readonly string? _apiVersion;
@@ -72,7 +74,7 @@ public sealed class Monitor
         using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
         try
         {
-            using var response = await _client.SendAsync(request, CronitorOptions.PingTimeout, cancellationToken).ConfigureAwait(false);
+            using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _client.Logger.LogError("Ping for monitor '{Key}' failed with HTTP {Status}.", Key, (int)response.StatusCode);
@@ -82,7 +84,8 @@ public sealed class Monitor
         }
         catch (HttpRequestException ex)
         {
-            _client.Logger.LogError(ex, "Ping for monitor '{Key}' could not be delivered.", Key);
+            // The exception is left out of the log entry: its text can hold the ping URL, and so the API key.
+            _client.Logger.LogError("Ping for monitor '{Key}' could not be delivered: {Error}.", Key, ex.GetType().Name);
             return false;
         }
     }
@@ -113,7 +116,7 @@ public sealed class Monitor
 
         var url = _client.MonitorApiUrl(Key, $"/pause/{hours.ToString(CultureInfo.InvariantCulture)}");
         using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: true);
-        using var response = await _client.SendAsync(request, CronitorOptions.PingTimeout, cancellationToken).ConfigureAwait(false);
+        using var response = await _client.SendAsync(request, PauseTimeout, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new MonitorNotFoundException($"Monitor '{Key}' not found");

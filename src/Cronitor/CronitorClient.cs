@@ -303,7 +303,8 @@ public sealed partial class CronitorClient : IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new HttpRequestException($"Request to {request.RequestUri} timed out after {timeout.TotalSeconds:0.##}s.");
+            // Only the host is named: a ping URL holds the API key.
+            throw new HttpRequestException($"Request to {request.RequestUri?.Host} timed out after {timeout.TotalSeconds:0.##}s.");
         }
     }
 
