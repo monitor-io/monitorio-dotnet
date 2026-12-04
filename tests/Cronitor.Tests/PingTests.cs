@@ -170,4 +170,19 @@ public class PingTests
         Assert.False(sent);
         Assert.Equal(4, http.Requests.Count);
     }
+
+    [Fact]
+    public async Task Ping_that_cannot_be_sent_returns_false_and_the_log_leaves_out_the_api_key()
+    {
+        var (client, http, log) = Build(o => o.Retries = 0);
+        http.Throw(new IOException($"GET https://cronitor.link/p/{ApiKey}/{Key} failed"));
+
+        Assert.False(await client.Monitor(Key).PingAsync());
+
+        client.Options.PingBaseUrl = "not a url";
+        Assert.False(await client.Monitor(Key).PingAsync());
+
+        Assert.Equal(2, log.Entries.Count);
+        Assert.DoesNotContain(ApiKey, log.Text);
+    }
 }

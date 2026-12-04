@@ -58,7 +58,8 @@ public sealed class Monitor
     /// <summary>
     /// Sends a telemetry ping. Returns <c>true</c> when the ping API answered with a success
     /// status. If no API key is configured, logs an error and returns <c>false</c> without sending.
-    /// Connection failures (after retries) also return <c>false</c> and are logged, never thrown.
+    /// A ping that cannot be sent or delivered (after retries) also returns <c>false</c> and is
+    /// logged, never thrown. Only the cancellation of <paramref name="cancellationToken"/> throws.
     /// </summary>
     public async Task<bool> PingAsync(PingOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -69,11 +70,11 @@ public sealed class Monitor
             return false;
         }
 
-        options ??= new PingOptions();
-        var url = _client.PingUrl(apiKey!, Key) + CronitorClient.BuildQuery(BuildPingParameters(options));
-        using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
         try
         {
+            options ??= new PingOptions();
+            var url = _client.PingUrl(apiKey!, Key) + CronitorClient.BuildQuery(BuildPingParameters(options));
+            using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
             using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
@@ -82,7 +83,7 @@ public sealed class Monitor
 
             return response.IsSuccessStatusCode;
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // The exception is left out of the log entry: its text can hold the ping URL, and so the API key.
             _client.Logger.LogError("Ping for monitor '{Key}' could not be delivered: {Error}.", Key, ex.GetType().Name);

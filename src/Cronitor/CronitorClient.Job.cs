@@ -2,11 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 
 namespace Cronitor;
 
 public sealed partial class CronitorClient
 {
+    // The telemetry API accepts a message of up to 2,000 characters.
+    private const int MaxPingMessageLength = 2000;
+
     private readonly object _pendingLock = new();
     private readonly List<Dictionary<string, object?>> _pendingAttributes = new();
 
@@ -42,7 +46,7 @@ public sealed partial class CronitorClient
         var start = Cronitor.Monitor.UnixNow();
         var series = FormatNumber(start);
 
-        await monitor.PingAsync(new PingOptions { State = PingState.Run, Series = series }, cancellationToken).ConfigureAwait(false);
+        await JobPingAsync(monitor, new PingOptions { State = PingState.Run, Series = series }, cancellationToken, beforeJob: true).ConfigureAwait(false);
 
         T result;
         try
@@ -51,20 +55,20 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            await monitor.PingAsync(new PingOptions
+            await JobPingAsync(monitor, new PingOptions
             {
                 State = PingState.Fail,
-                Message = ex.Message,
+                Message = PingMessage(ex, e => e.Message),
                 Series = series,
                 Metrics = Duration(start),
             }, cancellationToken).ConfigureAwait(false);
             throw;
         }
 
-        await monitor.PingAsync(new PingOptions
+        await JobPingAsync(monitor, new PingOptions
         {
             State = PingState.Complete,
-            Message = options.LogOutput ? result?.ToString() : null,
+            Message = options.LogOutput ? PingMessage(result, r => r?.ToString()) : null,
             Series = series,
             Metrics = Duration(start),
         }, cancellationToken).ConfigureAwait(false);
@@ -144,6 +148,50 @@ public sealed partial class CronitorClient
         lock (_pendingLock)
         {
             _pendingAttributes.Add(attributes);
+        }
+    }
+
+    /// <summary>
+    /// Sends a ping of the job wrapper. A ping that fails for any reason is logged and never
+    /// changes the outcome of the job. Once the job has run, nothing is sent when the caller's
+    /// token is cancelled; before it, that cancellation stops the job from starting.
+    /// </summary>
+    private async Task JobPingAsync(Monitor monitor, PingOptions ping, CancellationToken cancellationToken, bool beforeJob = false)
+    {
+        if (!beforeJob && cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            await monitor.PingAsync(ping, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (beforeJob && cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Only the exception type is logged: its text can hold the ping URL, and so the API key.
+            Logger.LogWarning(
+                "Cronitor could not send the {State} ping for monitor '{Key}': {Error}.",
+                ping.State?.ToWireValue(),
+                monitor.Key,
+                ex.GetType().Name);
+        }
+    }
+
+    private static string? PingMessage<TSource>(TSource source, Func<TSource, string?> read)
+    {
+        try
+        {
+            var message = read(source);
+            return message is not null && message.Length > MaxPingMessageLength ? message.Substring(0, MaxPingMessageLength) : message;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
