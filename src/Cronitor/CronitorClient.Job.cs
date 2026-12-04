@@ -187,7 +187,13 @@ public sealed partial class CronitorClient
         try
         {
             var message = read(source);
-            return message is not null && message.Length > MaxPingMessageLength ? message.Substring(0, MaxPingMessageLength) : message;
+            if (message is null || message.Length <= MaxPingMessageLength)
+            {
+                return message;
+            }
+
+            var length = char.IsHighSurrogate(message[MaxPingMessageLength - 1]) ? MaxPingMessageLength - 1 : MaxPingMessageLength;
+            return message.Substring(0, length);
         }
         catch (Exception)
         {

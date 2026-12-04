@@ -258,6 +258,17 @@ public class JobTests
     }
 
     [Fact]
+    public async Task A_fail_message_cut_inside_a_surrogate_pair_is_still_sent()
+    {
+        var (client, http) = Build();
+
+        await Assert.ThrowsAsync<ApplicationException>(() =>
+            client.JobAsync<int>(Key, () => throw new ApplicationException(new string('x', 1999) + "\U0001F600 and more")));
+
+        Assert.Equal(new string('x', 1999), http.Requests[1].QueryValue("message"));
+    }
+
+    [Fact]
     public async Task An_exception_whose_message_cannot_be_read_still_fails_the_job_with_itself()
     {
         var (client, http) = Build();
