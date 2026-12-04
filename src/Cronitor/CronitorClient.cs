@@ -42,31 +42,38 @@ public sealed partial class CronitorClient : IDisposable
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly IngestTransport _transport;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
-    /// <see cref="RetryingHttpMessageHandler"/> is used.
+    /// <see cref="RetryingHttpMessageHandler"/> is used, and error events are posted through a
+    /// handler of their own that does not follow redirects. A <paramref name="handler"/> given
+    /// here receives pings and API calls through the retry handler, and error events directly.
     /// </summary>
     public CronitorClient(CronitorOptions? options = null, HttpMessageHandler? handler = null, ILogger? logger = null)
-        : this(BuildHttpClient(options ?? new CronitorOptions(), handler), true, options, logger)
+        : this(BuildHttpClient(options ?? new CronitorOptions(), handler), true, handler, options, logger)
     {
     }
 
     /// <summary>
     /// Creates a client around an existing <see cref="HttpClient"/>. Retries are only applied if the
-    /// client's pipeline already contains a <see cref="RetryingHttpMessageHandler"/>.
+    /// client's pipeline already contains a <see cref="RetryingHttpMessageHandler"/>. Error events
+    /// are posted through the same client, which should not follow redirects.
     /// </summary>
     public CronitorClient(HttpClient httpClient, CronitorOptions? options = null, ILogger? logger = null)
-        : this(httpClient ?? throw new ArgumentNullException(nameof(httpClient)), false, options, logger)
+        : this(httpClient ?? throw new ArgumentNullException(nameof(httpClient)), false, null, options, logger)
     {
     }
 
-    private CronitorClient(HttpClient http, bool ownsHttp, CronitorOptions? options, ILogger? logger)
+    private CronitorClient(HttpClient http, bool ownsHttp, HttpMessageHandler? handler, CronitorOptions? options, ILogger? logger)
     {
         _http = http;
         _ownsHttp = ownsHttp;
         Options = options ?? new CronitorOptions();
         Logger = logger ?? NullLogger.Instance;
+        _transport = !ownsHttp ? new IngestTransport(Options, Logger, () => http, ownsHttp: false)
+            : handler is not null ? new IngestTransport(Options, Logger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
+            : new IngestTransport(Options, Logger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
     }
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
@@ -255,6 +262,7 @@ public sealed partial class CronitorClient : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _transport.Dispose();
         if (_ownsHttp)
         {
             _http.Dispose();
