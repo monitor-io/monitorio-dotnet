@@ -28,6 +28,16 @@ public class MonitorNotFoundException : CronitorException
     }
 }
 
+/// <summary>The requested Error App does not exist (HTTP 404).</summary>
+public class ErrorAppNotFoundException : CronitorException
+{
+    /// <summary>Creates the exception.</summary>
+    public ErrorAppNotFoundException(string message)
+        : base(message)
+    {
+    }
+}
+
 /// <summary>The YAML config file is missing or could not be processed.</summary>
 public class ConfigValidationException : CronitorException
 {
@@ -44,7 +54,7 @@ public class ConfigValidationException : CronitorException
     }
 }
 
-/// <summary>The Monitor API rejected the submitted monitors (HTTP 400).</summary>
+/// <summary>The API rejected the submitted monitors or attributes (HTTP 400).</summary>
 public class ApiValidationException : CronitorException
 {
     /// <summary>Creates the exception.</summary>
