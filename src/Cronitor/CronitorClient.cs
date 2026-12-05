@@ -203,7 +203,8 @@ public sealed partial class CronitorClient : IDisposable
 
     /// <summary>
     /// Creates or updates monitors from a YAML-shaped document with top-level <c>jobs</c>,
-    /// <c>checks</c> and <c>heartbeats</c> keys, and returns the document the API sent back.
+    /// <c>checks</c>, <c>heartbeats</c> and <c>errors</c> keys, and returns the document the API
+    /// sent back.
     /// </summary>
     /// <exception cref="ApiValidationException">The API rejected the monitors (HTTP 400).</exception>
     /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>

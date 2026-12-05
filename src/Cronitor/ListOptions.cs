@@ -14,7 +14,7 @@ public sealed class ListOptions
     /// </summary>
     public IEnumerable<string>? Keys { get; set; }
 
-    /// <summary>Filter by monitor type: job, check or heartbeat.</summary>
+    /// <summary>Filter by monitor type: job, check, heartbeat or error.</summary>
     public string? Type { get; set; }
 
     /// <summary>Filter by group.</summary>

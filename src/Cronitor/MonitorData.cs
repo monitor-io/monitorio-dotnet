@@ -40,7 +40,7 @@ public sealed class MonitorData
     /// <summary>The monitor name.</summary>
     public string? Name => GetString("name");
 
-    /// <summary>The monitor type: job, check or heartbeat.</summary>
+    /// <summary>The monitor type: job, check, heartbeat or error.</summary>
     public string? Type => GetString("type");
 
     /// <summary>The monitor schedule.</summary>

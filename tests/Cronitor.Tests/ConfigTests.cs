@@ -96,6 +96,20 @@ public class ConfigTests
     }
 
     [Fact]
+    public async Task ApplyConfig_counts_error_monitors_under_errors()
+    {
+        var (client, http, log) = Build(o => o.ConfigPath = YamlPath);
+        http.Respond(
+            HttpStatusCode.OK,
+            "jobs:\n  only-one:\n    schedule: '* * * * *'\nerrors:\n  billing-errors:\n    type: error\n    assertions:\n      - error.new = 0\n",
+            "application/yaml");
+
+        Assert.True(await client.ApplyConfigAsync());
+
+        Assert.Equal("2 monitors synced.", Assert.Single(log.Entries).Message);
+    }
+
+    [Fact]
     public async Task ApplyConfig_without_a_config_path_throws()
     {
         var (client, _, _) = Build();

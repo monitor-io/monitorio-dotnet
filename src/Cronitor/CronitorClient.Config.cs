@@ -66,7 +66,8 @@ public sealed partial class CronitorClient
         {
             var config = ReadConfig();
             var monitors = await PutYamlAsync(config, rollback, cancellationToken).ConfigureAwait(false);
-            var total = Count(monitors, "jobs") + Count(monitors, "checks") + Count(monitors, "heartbeats");
+            var total = Count(monitors, "jobs") + Count(monitors, "checks") + Count(monitors, "heartbeats")
+                + Count(monitors, "errors");
             Logger.LogInformation("{Count} monitor{Plural} {Outcome}", total, total != 1 ? "s" : string.Empty, rollback ? "validated." : "synced.");
             return true;
         }
