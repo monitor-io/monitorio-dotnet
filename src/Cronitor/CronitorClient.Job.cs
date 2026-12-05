@@ -32,7 +32,14 @@ public sealed partial class CronitorClient
     /// <see cref="JobOptions.LogOutput"/> is on) or <c>fail</c> (with the exception message) and
     /// rethrows. The run's start time is used as the ping series and the elapsed time is reported
     /// as the <c>duration</c> metric.
-    /// Captures made while the job runs are bound to it; see <see cref="CurrentJob"/>.
+    /// <para>
+    /// With an <see cref="CronitorOptions.IngestKey"/>, an exception that fails the job is also
+    /// sent to error tracking after the <c>fail</c> ping, bound to the monitor and the run's
+    /// series, unless it was captured already (see <see cref="CronitorOptions.CaptureExceptions"/>).
+    /// The wrapper then waits up to 2 seconds for that event to be sent before it rethrows the
+    /// exception unchanged. Captures made while the job runs are bound to it; see
+    /// <see cref="CurrentJob"/>.
+    /// </para>
     /// </summary>
     public async Task<T> JobAsync<T>(string key, Func<Task<T>> job, JobOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -65,6 +72,7 @@ public sealed partial class CronitorClient
                 Series = series,
                 Metrics = Duration(start),
             }, cancellationToken).ConfigureAwait(false);
+            await CaptureJobFailureAsync(ex, key, series, options).ConfigureAwait(false);
             throw;
         }
         finally
@@ -187,6 +195,27 @@ public sealed partial class CronitorClient
                 monitor.Key,
                 ex.GetType().Name);
         }
+    }
+
+    /// <summary>
+    /// Sends the exception that failed a job as an unhandled event bound to the run, unless this
+    /// client sent it already, then waits up to <see cref="IngestTransport.DefaultFlushTimeout"/>
+    /// for it to be delivered. Does nothing without an ingest key.
+    /// </summary>
+    private async Task CaptureJobFailureAsync(Exception exception, string key, string series, JobOptions options)
+    {
+        if (!(options.CaptureExceptions ?? Options.CaptureExceptions) || !_transport.Configured)
+        {
+            return;
+        }
+
+        if (!_captured.TryGetValue(exception, out _))
+        {
+            var binding = new CaptureOptions { Series = series };
+            SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
+        }
+
+        await FlushAsync(IngestTransport.DefaultFlushTimeout).ConfigureAwait(false);
     }
 
     private static string? PingMessage<TSource>(TSource source, Func<TSource, string?> read)
