@@ -19,8 +19,10 @@ public sealed partial class CronitorClient
 
     /// <summary>
     /// The job that is running in the current async flow, or <c>null</c>. Captures made while it
-    /// runs are bound to its monitor and series. The value follows <c>await</c>, <c>Task.Run</c>
-    /// and new threads; it does not reach threads and timers that were started before the job.
+    /// runs are bound to its monitor and series. The value follows <c>await</c>, <c>Task.Run</c>,
+    /// <c>Parallel</c> and threads started inside the job. It does not reach threads, timers and
+    /// background services that were started before the job, nor work queued with
+    /// <c>ExecutionContext.SuppressFlow</c> or <c>ThreadPool.UnsafeQueueUserWorkItem</c>.
     /// </summary>
     public JobContext? CurrentJob => _currentJob.Value;
 
