@@ -282,7 +282,7 @@ public sealed partial class CronitorClient : IDisposable
     }
 
     internal string PingUrl(string apiKey, string key) =>
-        $"{Options.PingBaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(apiKey)}/{Uri.EscapeDataString(key)}";
+        $"{IngestEndpoint.BaseUrl(Options.IngestUrl)}/p/{Uri.EscapeDataString(apiKey)}/{Uri.EscapeDataString(key)}";
 
     internal HttpRequestMessage Request(HttpMethod method, string url, string? apiKey, string? apiVersion, bool authenticated)
     {

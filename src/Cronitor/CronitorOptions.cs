@@ -21,16 +21,11 @@ public sealed class CronitorOptions
     /// <summary>Default of <see cref="IngestUrl"/>: the host of telemetry pings and error events.</summary>
     public const string DefaultIngestUrl = "https://cronitor.link";
 
-    /// <summary>Base URL of telemetry pings under <see cref="DefaultIngestUrl"/>.</summary>
-    public const string DefaultPingBaseUrl = "https://cronitor.link/p";
-
     /// <summary>Default base URL of the Monitor API.</summary>
     public const string DefaultMonitorApiBaseUrl = "https://cronitor.io/api/monitors";
 
     // The longest delay a CancellationTokenSource accepts on every target framework.
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
-
-    private string? _pingBaseUrl;
 
     /// <summary>Creates options populated from the <c>CRONITOR_*</c> environment variables.</summary>
     public CronitorOptions()
@@ -95,17 +90,6 @@ public sealed class CronitorOptions
     /// is sent without an <see cref="IngestKey"/>.
     /// </summary>
     public bool CaptureExceptions { get; set; } = true;
-
-    /// <summary>
-    /// Base URL for telemetry pings. Deprecated: set <see cref="IngestUrl"/>. When this is
-    /// left unset pings go to <c>/p</c> under <see cref="IngestUrl"/>; a value set here still
-    /// decides where pings go.
-    /// </summary>
-    public string PingBaseUrl
-    {
-        get => _pingBaseUrl ?? IngestEndpoint.BaseUrl(IngestUrl) + "/p";
-        set => _pingBaseUrl = value;
-    }
 
     /// <summary>Base URL for the Monitor API. Overridable so tests can target a local server.</summary>
     public string MonitorApiBaseUrl { get; set; } = DefaultMonitorApiBaseUrl;

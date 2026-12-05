@@ -39,7 +39,6 @@ public class CronitorOptionsTests
         Assert.Null(options.Environment);
         Assert.Equal(TimeSpan.FromSeconds(10), options.Timeout);
         Assert.Null(options.ConfigPath);
-        Assert.Equal("https://cronitor.link/p", options.PingBaseUrl);
         Assert.Equal("https://cronitor.io/api/monitors", options.MonitorApiBaseUrl);
     }
 

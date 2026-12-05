@@ -119,16 +119,6 @@ public class PingTests
     }
 
     [Fact]
-    public async Task Ping_base_url_is_overridable()
-    {
-        var (client, http, _) = Build(o => o.PingBaseUrl = "http://localhost:9999/p");
-
-        await client.Monitor(Key).PingAsync();
-
-        Assert.Equal($"http://localhost:9999/p/{ApiKey}/{Key}", http.Requests.Single().Path);
-    }
-
-    [Fact]
     public async Task Ping_without_api_key_logs_an_error_and_sends_nothing()
     {
         var (client, http, log) = Build(o => o.ApiKey = null);
@@ -179,7 +169,7 @@ public class PingTests
 
         Assert.False(await client.Monitor(Key).PingAsync());
 
-        client.Options.PingBaseUrl = "not a url";
+        client.Options.IngestUrl = "not a url";
         Assert.False(await client.Monitor(Key).PingAsync());
 
         Assert.Equal(2, log.Entries.Count);

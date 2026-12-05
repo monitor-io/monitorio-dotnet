@@ -28,7 +28,6 @@ public class IngestSettingsTests
         Assert.Equal(TimeSpan.FromSeconds(5), options.IngestTimeout);
         Assert.Null(options.Release);
         Assert.True(options.CaptureExceptions);
-        Assert.Equal("https://cronitor.link/p", options.PingBaseUrl);
     }
 
     [Fact]
@@ -46,7 +45,6 @@ public class IngestSettingsTests
         Assert.Equal("https://eu.cronitor.link", options.IngestUrl);
         Assert.Equal(TimeSpan.FromSeconds(2.5), options.IngestTimeout);
         Assert.Equal("2.4.1", options.Release);
-        Assert.Equal("https://eu.cronitor.link/p", options.PingBaseUrl);
     }
 
     [Theory]
@@ -80,23 +78,6 @@ public class IngestSettingsTests
         Assert.True(await client.Monitor(Key).PingAsync());
 
         Assert.Equal($"{expectedBase}/{ApiKey}/{Key}", http.Requests.Single().Path);
-    }
-
-    [Fact]
-    public async Task An_explicit_ping_base_url_wins_over_the_ingest_url()
-    {
-        var http = new FakeHttpMessageHandler();
-        var options = new CronitorOptions
-        {
-            ApiKey = ApiKey,
-            IngestUrl = "https://eu.cronitor.link",
-            PingBaseUrl = "http://localhost:9999/p",
-        };
-        var client = new CronitorClient(options, http);
-
-        await client.Monitor(Key).PingAsync();
-
-        Assert.Equal($"http://localhost:9999/p/{ApiKey}/{Key}", http.Requests.Single().Path);
     }
 
     [Fact]

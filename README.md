@@ -462,7 +462,6 @@ var cronitor = new CronitorClient(options);
 - `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds): time allowed for each request to the ingest host, that is every telemetry ping and every error event (default 5 seconds). A value that is not a positive number is ignored and 5 seconds is used.
 - `Release` (`CRONITOR_RELEASE`): your application's release, sent with each event.
 - `CaptureExceptions`: whether the job wrapper sends the exception that fails a job (default `true`). `JobOptions.CaptureExceptions` overrides it for one job.
-- `PingBaseUrl`: deprecated; set `IngestUrl` instead. When you set it, pings still go there; when you leave it unset, pings follow `IngestUrl`.
 
 Per-monitor overrides are available as well: `cronitor.Monitor("key", apiKey: "...", apiVersion: "...", environment: "...")`.
 

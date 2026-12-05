@@ -191,7 +191,7 @@ public class JobTests
     [Fact]
     public async Task A_ping_url_that_cannot_be_built_never_reaches_the_job()
     {
-        var (client, http) = Build(o => o.PingBaseUrl = "not a url");
+        var (client, http) = Build(o => o.IngestUrl = "not a url");
 
         Assert.Equal("ran", await client.JobAsync(Key, () => Task.FromResult("ran")));
         await Assert.ThrowsAsync<ApplicationException>(() => client.JobAsync<int>(Key, () => throw new ApplicationException("nope")));
