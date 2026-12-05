@@ -15,9 +15,6 @@ public sealed class CronitorOptions
     /// <summary>Default of <see cref="IngestTimeout"/> when <c>CRONITOR_INGEST_TIMEOUT</c> is unset.</summary>
     public static readonly TimeSpan DefaultIngestTimeout = TimeSpan.FromSeconds(5);
 
-    /// <summary>Deprecated: the same value as <see cref="DefaultIngestTimeout"/>. Pings use <see cref="IngestTimeout"/>.</summary>
-    public static readonly TimeSpan PingTimeout = DefaultIngestTimeout;
-
     /// <summary>Default of <see cref="IngestUrl"/>: the host of telemetry pings and error events.</summary>
     public const string DefaultIngestUrl = "https://cronitor.link";
 
