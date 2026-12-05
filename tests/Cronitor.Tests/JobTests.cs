@@ -47,7 +47,8 @@ public class JobTests
         var metric = Assert.Single(complete.QueryValues("metric"));
         Assert.StartsWith("duration:", metric);
         var duration = double.Parse(metric["duration:".Length..], CultureInfo.InvariantCulture);
-        Assert.InRange(duration, 0.02, 30);
+        // The job waits 20 ms; the wall-clock difference can round to a few microseconds less.
+        Assert.InRange(duration, 0.019, 30);
     }
 
     [Fact]
