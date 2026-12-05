@@ -456,7 +456,7 @@ var cronitor = new CronitorClient(options);
 ```
 
 - `ApiKey` (`CRONITOR_API_KEY`): REST API key, used for the Monitor API, error API and telemetry pings.
-- `Timeout` (`CRONITOR_TIMEOUT`): time allowed for calls to the REST API (default 10 seconds). It does not apply to pings or error events.
+- `Timeout` (`CRONITOR_TIMEOUT`, seconds): time allowed for calls to the REST API (default 10 seconds). A value that is not a positive number is ignored and 10 seconds is used. It does not apply to pings or error events.
 - `IngestKey` (`CRONITOR_INGEST_KEY`): ingest key of an Error App, used to capture exceptions and messages. Nothing is captured without it. It is a bare key: a URL or a DSN is not accepted.
 - `IngestUrl` (`CRONITOR_INGEST_URL`): the one host that telemetry pings and error events are sent to (default `https://cronitor.link`). EU accounts set it to `https://eu.cronitor.link`. A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<api key>/<monitor>` and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
 - `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds): time allowed for each request to the ingest host, that is every telemetry ping and every error event (default 5 seconds). A value that is not a positive number is ignored and 5 seconds is used.

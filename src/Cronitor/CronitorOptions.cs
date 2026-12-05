@@ -28,7 +28,7 @@ public sealed class CronitorOptions
     public const string DefaultMonitorApiBaseUrl = "https://cronitor.io/api/monitors";
 
     // The longest delay a CancellationTokenSource accepts on every target framework.
-    private static readonly TimeSpan MaxIngestTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
+    private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
 
     private string? _pingBaseUrl;
 
@@ -39,10 +39,10 @@ public sealed class CronitorOptions
         ApiVersion = Env("CRONITOR_API_VERSION");
         Environment = Env("CRONITOR_ENVIRONMENT");
         ConfigPath = Env("CRONITOR_CONFIG");
-        Timeout = ParseTimeout(Env("CRONITOR_TIMEOUT")) ?? DefaultTimeout;
+        Timeout = ParseSeconds(Env("CRONITOR_TIMEOUT"), DefaultTimeout);
         IngestKey = Env("CRONITOR_INGEST_KEY");
         IngestUrl = Env("CRONITOR_INGEST_URL") ?? DefaultIngestUrl;
-        IngestTimeout = ParseIngestTimeout(Env("CRONITOR_INGEST_TIMEOUT"));
+        IngestTimeout = ParseSeconds(Env("CRONITOR_INGEST_TIMEOUT"), DefaultIngestTimeout);
         Release = Env("CRONITOR_RELEASE");
     }
 
@@ -55,7 +55,10 @@ public sealed class CronitorOptions
     /// <summary>Environment name, from <c>CRONITOR_ENVIRONMENT</c>. Sent as the <c>env</c> ping parameter when set.</summary>
     public string? Environment { get; set; }
 
-    /// <summary>Timeout for Monitor API calls, from <c>CRONITOR_TIMEOUT</c> (seconds). Defaults to 10 seconds.</summary>
+    /// <summary>
+    /// Timeout for Monitor API calls, from <c>CRONITOR_TIMEOUT</c> (seconds). Defaults to 10 seconds,
+    /// which is also used when the variable is not a positive number.
+    /// </summary>
     public TimeSpan Timeout { get; set; }
 
     /// <summary>Path to the <c>cronitor.yaml</c> config file, from <c>CRONITOR_CONFIG</c>.</summary>
@@ -114,7 +117,7 @@ public sealed class CronitorOptions
     public TimeSpan RetryBackoff { get; set; } = TimeSpan.FromMilliseconds(300);
 
     internal TimeSpan EffectiveIngestTimeout =>
-        IngestTimeout > TimeSpan.Zero && IngestTimeout <= MaxIngestTimeout ? IngestTimeout : DefaultIngestTimeout;
+        IngestTimeout > TimeSpan.Zero && IngestTimeout <= MaxTimeout ? IngestTimeout : DefaultIngestTimeout;
 
     private static string? Env(string name)
     {
@@ -122,31 +125,17 @@ public sealed class CronitorOptions
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
-    private static TimeSpan ParseIngestTimeout(string? raw)
+    /// <summary>A positive number of seconds as a duration; any other value gives <paramref name="fallback"/>.</summary>
+    private static TimeSpan ParseSeconds(string? raw, TimeSpan fallback)
     {
         if (raw is not null
             && double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
             && seconds > 0
-            && seconds <= MaxIngestTimeout.TotalSeconds)
+            && seconds <= MaxTimeout.TotalSeconds)
         {
             return TimeSpan.FromSeconds(seconds);
         }
 
-        return DefaultIngestTimeout;
-    }
-
-    private static TimeSpan? ParseTimeout(string? raw)
-    {
-        if (raw is null)
-        {
-            return null;
-        }
-
-        if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) && seconds > 0)
-        {
-            return TimeSpan.FromSeconds(seconds);
-        }
-
-        throw new FormatException($"CRONITOR_TIMEOUT must be a positive number of seconds, got '{raw}'.");
+        return fallback;
     }
 }

@@ -25,6 +25,8 @@ All notable changes to this project are documented in this file.
 - `ValidateConfigAsync` and `ApplyConfigAsync` count monitors under the `errors` key.
 - A failing ping never changes the outcome of a job, and ping log lines leave out the
   API key.
+- A `CRONITOR_TIMEOUT` that is not a positive number gives the 10 second default instead of
+  throwing from `new CronitorOptions()`.
 
 ## 1.0.2
 
