@@ -32,6 +32,7 @@ public sealed partial class CronitorClient
     /// <see cref="JobOptions.LogOutput"/> is on) or <c>fail</c> (with the exception message) and
     /// rethrows. The run's start time is used as the ping series and the elapsed time is reported
     /// as the <c>duration</c> metric.
+    /// Captures made while the job runs are bound to it; see <see cref="CurrentJob"/>.
     /// </summary>
     public async Task<T> JobAsync<T>(string key, Func<Task<T>> job, JobOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -49,6 +50,8 @@ public sealed partial class CronitorClient
         await JobPingAsync(monitor, new PingOptions { State = PingState.Run, Series = series }, cancellationToken, beforeJob: true).ConfigureAwait(false);
 
         T result;
+        var previousJob = _currentJob.Value;
+        _currentJob.Value = new JobContext(key, series, options.Environment);
         try
         {
             result = await job().ConfigureAwait(false);
@@ -63,6 +66,10 @@ public sealed partial class CronitorClient
                 Metrics = Duration(start),
             }, cancellationToken).ConfigureAwait(false);
             throw;
+        }
+        finally
+        {
+            _currentJob.Value = previousJob;
         }
 
         await JobPingAsync(monitor, new PingOptions
