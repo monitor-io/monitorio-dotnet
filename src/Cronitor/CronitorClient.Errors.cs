@@ -15,9 +15,13 @@ public sealed partial class CronitorClient
     public const int MaxErrorPageSize = 200;
 
     private static readonly string[] ErrorAppListKeys = { "error_apps", "apps", "data" };
+    private static readonly string[] ErrorGroupListKeys = { "errors", "data", "groups" };
 
     /// <summary>Creates an <see cref="Cronitor.ErrorApp"/> handle for an existing Error App key.</summary>
     public ErrorApp ErrorApp(string key, string? apiKey = null) => new(this, key, apiKey, null);
+
+    /// <summary>Creates an <see cref="Cronitor.ErrorGroup"/> handle for an existing error group key.</summary>
+    public ErrorGroup ErrorGroup(string key, string? apiKey = null) => new(this, key, apiKey, null);
 
     /// <summary>
     /// Creates an Error App. <paramref name="attributes"/> are sent with the name, for example
@@ -49,6 +53,29 @@ public sealed partial class CronitorClient
         options ??= new ErrorAppListOptions();
         var rows = await ListErrorRowsAsync("/error-apps", new List<KeyValuePair<string, string>>(), options.Page, options.PageSize, options.AutoPaginate, options.ApiKey, ErrorAppListKeys, "listing Error Apps", cancellationToken).ConfigureAwait(false);
         return rows.ConvertAll(row => new ErrorApp(this, KeyOf(row), options.ApiKey, row));
+    }
+
+    /// <summary>
+    /// Lists error groups that match the filters: one page, or every page with
+    /// <see cref="ErrorGroupListOptions.AutoPaginate"/>.
+    /// </summary>
+    /// <exception cref="AuthenticationException">No API key is configured, or the API rejected it.</exception>
+    /// <exception cref="ApiValidationException">The API rejected a filter.</exception>
+    /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
+    public async Task<IReadOnlyList<ErrorGroup>> ListErrorGroupsAsync(ErrorGroupListOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new ErrorGroupListOptions();
+        var filters = new List<KeyValuePair<string, string>>();
+        AddParameter(filters, "app", options.App);
+        AddParameter(filters, "env", options.Env);
+        AddParameter(filters, "status", options.Status);
+        AddParameter(filters, "level", options.Level);
+        AddParameter(filters, "start", options.Start);
+        AddParameter(filters, "end", options.End);
+        AddParameter(filters, "q", options.Q);
+        AddParameter(filters, "orderBy", options.OrderBy);
+        var rows = await ListErrorRowsAsync("/errors", filters, options.Page, options.PageSize, options.AutoPaginate, options.ApiKey, ErrorGroupListKeys, "listing error groups", cancellationToken).ConfigureAwait(false);
+        return rows.ConvertAll(row => new ErrorGroup(this, KeyOf(row), options.ApiKey, row));
     }
 
     internal static void AddParameter(List<KeyValuePair<string, string>> parameters, string name, string? value)

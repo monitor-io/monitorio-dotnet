@@ -38,6 +38,16 @@ public class ErrorAppNotFoundException : CronitorException
     }
 }
 
+/// <summary>The requested error group or error event does not exist (HTTP 404).</summary>
+public class ErrorGroupNotFoundException : CronitorException
+{
+    /// <summary>Creates the exception.</summary>
+    public ErrorGroupNotFoundException(string message)
+        : base(message)
+    {
+    }
+}
+
 /// <summary>The YAML config file is missing or could not be processed.</summary>
 public class ConfigValidationException : CronitorException
 {
