@@ -16,4 +16,10 @@ public sealed class JobOptions
     /// <see cref="CronitorClient.SyncMonitorsAsync"/>; nothing is synced automatically.
     /// </summary>
     public IDictionary<string, object?>? Attributes { get; set; }
+
+    /// <summary>
+    /// Whether an exception that fails this job is sent as an error event. Defaults to
+    /// <see cref="CronitorOptions.CaptureExceptions"/> when unset.
+    /// </summary>
+    public bool? CaptureExceptions { get; set; }
 }

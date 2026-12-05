@@ -39,8 +39,20 @@ public class CronitorOptionsTests
         Assert.Null(options.Environment);
         Assert.Equal(TimeSpan.FromSeconds(10), options.Timeout);
         Assert.Null(options.ConfigPath);
-        Assert.Equal("https://cronitor.link/p", options.PingBaseUrl);
         Assert.Equal("https://cronitor.io/api/monitors", options.MonitorApiBaseUrl);
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("NaN")]
+    [InlineData("1e300")]
+    public void A_CRONITOR_TIMEOUT_that_is_not_a_positive_number_gives_ten_seconds(string raw)
+    {
+        using var _ = EnvScope.Set(("CRONITOR_TIMEOUT", raw));
+
+        Assert.Equal(TimeSpan.FromSeconds(10), new CronitorOptions().Timeout);
     }
 
     [Fact]

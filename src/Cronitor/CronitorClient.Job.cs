@@ -2,11 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 
 namespace Cronitor;
 
 public sealed partial class CronitorClient
 {
+    // The telemetry API accepts a message of up to 2,000 characters.
+    private const int MaxPingMessageLength = 2000;
+
     private readonly object _pendingLock = new();
     private readonly List<Dictionary<string, object?>> _pendingAttributes = new();
 
@@ -28,6 +32,14 @@ public sealed partial class CronitorClient
     /// <see cref="JobOptions.LogOutput"/> is on) or <c>fail</c> (with the exception message) and
     /// rethrows. The run's start time is used as the ping series and the elapsed time is reported
     /// as the <c>duration</c> metric.
+    /// <para>
+    /// With an <see cref="CronitorOptions.IngestKey"/>, an exception that fails the job is also
+    /// sent to error tracking after the <c>fail</c> ping, bound to the monitor and the run's
+    /// series, unless it was captured already (see <see cref="CronitorOptions.CaptureExceptions"/>).
+    /// The wrapper then waits up to 2 seconds for that event to be sent before it rethrows the
+    /// exception unchanged. Captures made while the job runs are bound to it; see
+    /// <see cref="CurrentJob"/>.
+    /// </para>
     /// </summary>
     public async Task<T> JobAsync<T>(string key, Func<Task<T>> job, JobOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -42,29 +54,36 @@ public sealed partial class CronitorClient
         var start = Cronitor.Monitor.UnixNow();
         var series = FormatNumber(start);
 
-        await monitor.PingAsync(new PingOptions { State = PingState.Run, Series = series }, cancellationToken).ConfigureAwait(false);
+        await JobPingAsync(monitor, new PingOptions { State = PingState.Run, Series = series }, cancellationToken, beforeJob: true).ConfigureAwait(false);
 
         T result;
+        var previousJob = _currentJob.Value;
+        _currentJob.Value = new JobContext(key, series, options.Environment);
         try
         {
             result = await job().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            await monitor.PingAsync(new PingOptions
+            await JobPingAsync(monitor, new PingOptions
             {
                 State = PingState.Fail,
-                Message = ex.Message,
+                Message = PingMessage(ex, e => e.Message),
                 Series = series,
                 Metrics = Duration(start),
             }, cancellationToken).ConfigureAwait(false);
+            await CaptureJobFailureAsync(ex, key, series, options).ConfigureAwait(false);
             throw;
         }
+        finally
+        {
+            _currentJob.Value = previousJob;
+        }
 
-        await monitor.PingAsync(new PingOptions
+        await JobPingAsync(monitor, new PingOptions
         {
             State = PingState.Complete,
-            Message = options.LogOutput ? result?.ToString() : null,
+            Message = options.LogOutput ? PingMessage(result, r => r?.ToString()) : null,
             Series = series,
             Metrics = Duration(start),
         }, cancellationToken).ConfigureAwait(false);
@@ -144,6 +163,77 @@ public sealed partial class CronitorClient
         lock (_pendingLock)
         {
             _pendingAttributes.Add(attributes);
+        }
+    }
+
+    /// <summary>
+    /// Sends a ping of the job wrapper. A ping that fails for any reason is logged and never
+    /// changes the outcome of the job. Once the job has run, nothing is sent when the caller's
+    /// token is cancelled; before it, that cancellation stops the job from starting.
+    /// </summary>
+    private async Task JobPingAsync(Monitor monitor, PingOptions ping, CancellationToken cancellationToken, bool beforeJob = false)
+    {
+        if (!beforeJob && cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            await monitor.PingAsync(ping, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (beforeJob && cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Only the exception type is logged: its text can hold the ping URL, and so the API key.
+            Logger.LogWarning(
+                "Cronitor could not send the {State} ping for monitor '{Key}': {Error}.",
+                ping.State?.ToWireValue(),
+                monitor.Key,
+                ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Sends the exception that failed a job as an unhandled event bound to the run, unless this
+    /// client sent it already, then waits up to <see cref="IngestTransport.DefaultFlushTimeout"/>
+    /// for it to be delivered. Does nothing without an ingest key.
+    /// </summary>
+    private async Task CaptureJobFailureAsync(Exception exception, string key, string series, JobOptions options)
+    {
+        if (!(options.CaptureExceptions ?? Options.CaptureExceptions) || !_transport.Configured)
+        {
+            return;
+        }
+
+        if (!_captured.TryGetValue(exception, out _))
+        {
+            var binding = new CaptureOptions { Series = series };
+            SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
+        }
+
+        await FlushAsync(IngestTransport.DefaultFlushTimeout).ConfigureAwait(false);
+    }
+
+    private static string? PingMessage<TSource>(TSource source, Func<TSource, string?> read)
+    {
+        try
+        {
+            var message = read(source);
+            if (message is null || message.Length <= MaxPingMessageLength)
+            {
+                return message;
+            }
+
+            var length = char.IsHighSurrogate(message[MaxPingMessageLength - 1]) ? MaxPingMessageLength - 1 : MaxPingMessageLength;
+            return message.Substring(0, length);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

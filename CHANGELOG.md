@@ -2,6 +2,57 @@
 
 All notable changes to this project are documented in this file.
 
+## 2.0.0
+
+Adds error tracking. Read [Upgrading to 2.0](README.md#upgrading-to-20) before you upgrade
+from 1.x.
+
+### Breaking changes
+
+- `CronitorOptions.PingBaseUrl` and `CronitorOptions.DefaultPingBaseUrl` are removed. Pings
+  go to `/p` under `IngestUrl` (`CRONITOR_INGEST_URL`, default `https://cronitor.link`), the
+  host of error events too. EU accounts set `IngestUrl = "https://eu.cronitor.link"`.
+- The static `CronitorOptions.PingTimeout` is removed. Pings time out after
+  `CronitorOptions.IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, default 5 seconds, held in
+  `CronitorOptions.DefaultIngestTimeout`), which also applies to error events. `Timeout`
+  (`CRONITOR_TIMEOUT`) applies to REST API calls.
+- A `CRONITOR_TIMEOUT` that is not a positive number gives the 10 second default instead of
+  throwing a `FormatException` from `new CronitorOptions()`.
+- `Monitor.PauseAsync` and `UnpauseAsync` use `Timeout` (`CRONITOR_TIMEOUT`, default 10
+  seconds), like every other REST API call. In 1.x they used the 5 second ping timeout.
+- `Monitor.PingAsync` returns `false` for any ping it cannot send, for example to a URL that
+  cannot be built, instead of throwing. Only the cancellation of its token throws.
+- `JobAsync` / `Job` return the job's result, or rethrow the job's own exception, whatever
+  happens to its pings. When the caller's token is cancelled while the job runs, the
+  `complete` or `fail` ping is not sent and no `OperationCanceledException` replaces the
+  outcome of the job.
+
+### Added
+
+- Error tracking: `CronitorClient.CaptureException` and `CaptureMessage`, and the same on
+  `Monitor`, send events to an Error App set by `CronitorOptions.IngestKey`
+  (`CRONITOR_INGEST_KEY`), from a background task with a queue of 1,000 events. Capture
+  never throws. `Flush` / `FlushAsync` wait for queued events.
+- With an `IngestKey`, `JobAsync` / `Job` send the exception that fails a job as an
+  unhandled event bound to the monitor and run series, after the `fail` ping, and wait up to
+  2 seconds for it. An exception already captured is not sent again. Turn it off with
+  `CronitorOptions.CaptureExceptions` or `JobOptions.CaptureExceptions`.
+- Captures made while a job runs are bound to it (`CronitorClient.CurrentJob`).
+- New settings: `IngestKey`, `IngestUrl` (`CRONITOR_INGEST_URL`, default
+  `https://cronitor.link`), `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, default 5 seconds),
+  `Release` (`CRONITOR_RELEASE`) and `CaptureExceptions`.
+- Error App and error group REST clients: `CreateErrorAppAsync`, `ListErrorAppsAsync`,
+  `ErrorApp` (`FetchAsync`, `UpdateAsync`, `DeleteAsync`, `RotateKeyAsync`),
+  `ListErrorGroupsAsync` and `ErrorGroup` (`FetchAsync`, `UpdateAsync`, `EventsAsync`,
+  `EventAsync`).
+- `ValidateConfigAsync` and `ApplyConfigAsync` count monitors under the `errors` key.
+
+### Changed
+
+- Ping log lines leave out the API key.
+- A job's `fail` or `complete` message is cut to the 2,000 characters the telemetry API
+  accepts.
+
 ## 1.0.2
 
 - README documents that `PingOptions.Metrics` accepts any metric name and value.

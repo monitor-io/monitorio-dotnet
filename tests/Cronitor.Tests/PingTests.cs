@@ -119,16 +119,6 @@ public class PingTests
     }
 
     [Fact]
-    public async Task Ping_base_url_is_overridable()
-    {
-        var (client, http, _) = Build(o => o.PingBaseUrl = "http://localhost:9999/p");
-
-        await client.Monitor(Key).PingAsync();
-
-        Assert.Equal($"http://localhost:9999/p/{ApiKey}/{Key}", http.Requests.Single().Path);
-    }
-
-    [Fact]
     public async Task Ping_without_api_key_logs_an_error_and_sends_nothing()
     {
         var (client, http, log) = Build(o => o.ApiKey = null);
@@ -169,5 +159,20 @@ public class PingTests
 
         Assert.False(sent);
         Assert.Equal(4, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Ping_that_cannot_be_sent_returns_false_and_the_log_leaves_out_the_api_key()
+    {
+        var (client, http, log) = Build(o => o.Retries = 0);
+        http.Throw(new IOException($"GET https://cronitor.link/p/{ApiKey}/{Key} failed"));
+
+        Assert.False(await client.Monitor(Key).PingAsync());
+
+        client.Options.IngestUrl = "not a url";
+        Assert.False(await client.Monitor(Key).PingAsync());
+
+        Assert.Equal(2, log.Entries.Count);
+        Assert.DoesNotContain(ApiKey, log.Text);
     }
 }

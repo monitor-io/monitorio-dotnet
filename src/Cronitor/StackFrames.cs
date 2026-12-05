@@ -1,0 +1,235 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text.RegularExpressions;
+
+namespace Cronitor;
+
+/// <summary>Turns a <see cref="StackTrace"/> into the <c>stacktrace.frames</c> list of an event.</summary>
+internal static class StackFrames
+{
+    public const int MaxFrames = 100;
+    public const int ContextLines = 5;
+    public const int MaxLineLength = 1000;
+    public const int MaxNameLength = 1000;
+    private const long MaxSourceFileBytes = 2 * 1024 * 1024;
+
+    private static readonly Assembly OwnAssembly = typeof(StackFrames).Assembly;
+
+    // The class the compiler generates for an async method or an iterator: <RunAsync>d__4, or <<RunAsync>b__4_0>d for a lambda.
+    private static readonly Regex StateMachineType = new(@"^<(?<method>.+)>d(__\d+)?(`\d+)?$", RegexOptions.CultureInvariant);
+
+    // A lambda (<Run>b__4_0) or a local function (<Run>g__Helper|4_0) of the method named in brackets.
+    private static readonly Regex GeneratedMethod = new(@"^<(?<method>.+)>(?<kind>[bg])__(?<name>[^|]*)", RegexOptions.CultureInvariant);
+
+    private static readonly string[] HiddenTypes =
+    {
+        "System.Runtime.CompilerServices.TaskAwaiter",
+        "System.Runtime.CompilerServices.ConfiguredTaskAwaitable",
+        "System.Runtime.CompilerServices.ValueTaskAwaiter",
+        "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable",
+        "System.Runtime.ExceptionServices.ExceptionDispatchInfo",
+    };
+
+    /// <summary>
+    /// Frames oldest call first, without this library's own frames and the runtime's rethrow
+    /// helpers. A stack over <see cref="MaxFrames"/> keeps both ends.
+    /// </summary>
+    public static List<object?> From(StackTrace? trace, Dictionary<string, string[]?> sources)
+    {
+        var kept = new List<StackFrame>();
+        foreach (var frame in trace?.GetFrames() ?? Array.Empty<StackFrame>())
+        {
+            if (frame?.GetMethod() is { } method && !IsLeftOut(method))
+            {
+                kept.Add(frame);
+            }
+        }
+
+        kept.Reverse();
+        if (kept.Count > MaxFrames)
+        {
+            kept.RemoveRange(MaxFrames / 2, kept.Count - MaxFrames);
+        }
+
+        var frames = new List<object?>(kept.Count);
+        foreach (var frame in kept)
+        {
+            frames.Add(Describe(frame, frame.GetMethod()!, sources));
+        }
+
+        return frames;
+    }
+
+    private static bool IsLeftOut(MethodBase method)
+    {
+        var type = method.DeclaringType;
+        if (type is null)
+        {
+            return false;
+        }
+
+        if (type.Assembly == OwnAssembly)
+        {
+            return true;
+        }
+
+        var typeName = type.FullName ?? string.Empty;
+        foreach (var hidden in HiddenTypes)
+        {
+            if (typeName.StartsWith(hidden, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return IsMarkedHidden(method) || IsMarkedHidden(type);
+    }
+
+    private static bool IsMarkedHidden(MemberInfo member)
+    {
+        try
+        {
+            foreach (var attribute in member.GetCustomAttributesData())
+            {
+                if (attribute.AttributeType.FullName == "System.Diagnostics.StackTraceHiddenAttribute")
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Attributes that cannot be loaded say nothing about the frame.
+        }
+
+        return false;
+    }
+
+    private static Dictionary<string, object?> Describe(StackFrame frame, MethodBase method, Dictionary<string, string[]?> sources)
+    {
+        var type = method.DeclaringType;
+        var function = method.Name;
+        while (type is not null && type.Name.StartsWith("<", StringComparison.Ordinal))
+        {
+            var stateMachine = StateMachineType.Match(type.Name);
+            if (function == "MoveNext" && stateMachine.Success)
+            {
+                function = stateMachine.Groups["method"].Value;
+            }
+
+            type = type.DeclaringType;
+        }
+
+        if (type is { IsGenericType: true, IsGenericTypeDefinition: false })
+        {
+            type = type.GetGenericTypeDefinition();
+        }
+
+        var described = new Dictionary<string, object?>();
+        string? path = null;
+        var line = 0;
+        try
+        {
+            path = frame.GetFileName();
+            line = frame.GetFileLineNumber();
+        }
+        catch (Exception)
+        {
+            // No file information is available for this frame.
+        }
+
+        if (!string.IsNullOrEmpty(path))
+        {
+            described["filename"] = Cut(path!.Substring(path.LastIndexOfAny(new[] { '/', '\\' }) + 1));
+            described["abs_path"] = Cut(path);
+        }
+
+        described["function"] = Cut(SourceName(function));
+        if (type is not null)
+        {
+            described["module"] = Cut(type.FullName ?? type.Name);
+        }
+
+        if (line > 0)
+        {
+            described["lineno"] = line;
+            AddSourceContext(described, path, line, sources);
+        }
+
+        described["in_app"] = type is not null && !IsFramework(type.Namespace);
+        return described;
+    }
+
+    private static string SourceName(string method)
+    {
+        var generated = GeneratedMethod.Match(method);
+        if (!generated.Success)
+        {
+            return method;
+        }
+
+        var inner = generated.Groups["kind"].Value == "b" ? "<lambda>" : generated.Groups["name"].Value;
+        return $"{SourceName(generated.Groups["method"].Value)} {{ {inner} }}";
+    }
+
+    private static bool IsFramework(string? name) =>
+        name is not null
+        && (name == "System" || name == "Microsoft"
+            || name.StartsWith("System.", StringComparison.Ordinal)
+            || name.StartsWith("Microsoft.", StringComparison.Ordinal));
+
+    private static void AddSourceContext(Dictionary<string, object?> frame, string? path, int line, Dictionary<string, string[]?> sources)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        if (!sources.TryGetValue(path!, out var lines))
+        {
+            lines = ReadLines(path!);
+            sources[path!] = lines;
+        }
+
+        if (lines is null || line > lines.Length)
+        {
+            return;
+        }
+
+        var index = line - 1;
+        var before = new List<object?>();
+        for (var i = Math.Max(0, index - ContextLines); i < index; i++)
+        {
+            before.Add(Cut(lines[i], MaxLineLength));
+        }
+
+        var after = new List<object?>();
+        for (var i = index + 1; i < Math.Min(lines.Length, index + 1 + ContextLines); i++)
+        {
+            after.Add(Cut(lines[i], MaxLineLength));
+        }
+
+        frame["context_line"] = Cut(lines[index], MaxLineLength);
+        frame["pre_context"] = before;
+        frame["post_context"] = after;
+    }
+
+    private static string[]? ReadLines(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists && file.Length <= MaxSourceFileBytes ? File.ReadAllLines(path) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static string Cut(string text, int length = MaxNameLength) =>
+        text.Length <= length ? text : text.Substring(0, length);
+}

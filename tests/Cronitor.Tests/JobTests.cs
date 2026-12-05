@@ -173,4 +173,125 @@ public class JobTests
         Assert.Equal("ran", result);
         Assert.Empty(http.Requests);
     }
+
+    [Fact]
+    public async Task A_ping_that_throws_never_reaches_the_job()
+    {
+        var (client, http) = Build();
+        http.Throw(new InvalidOperationException("broken handler")).Throw(new IOException("broken pipe"));
+
+        Assert.Equal(7, await client.JobAsync(Key, () => Task.FromResult(7)));
+
+        http.Throw(new InvalidOperationException("broken handler")).Throw(new IOException("broken pipe"));
+        var ex = await Assert.ThrowsAsync<ApplicationException>(() =>
+            client.JobAsync<int>(Key, () => throw new ApplicationException("the job's own error")));
+        Assert.Equal("the job's own error", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_ping_url_that_cannot_be_built_never_reaches_the_job()
+    {
+        var (client, http) = Build(o => o.IngestUrl = "not a url");
+
+        Assert.Equal("ran", await client.JobAsync(Key, () => Task.FromResult("ran")));
+        await Assert.ThrowsAsync<ApplicationException>(() => client.JobAsync<int>(Key, () => throw new ApplicationException("nope")));
+        Assert.Empty(http.Requests);
+    }
+
+    [Fact]
+    public async Task A_job_error_is_rethrown_when_the_callers_token_is_cancelled_meanwhile()
+    {
+        var (client, http) = Build();
+        using var cts = new CancellationTokenSource();
+
+        var ex = await Assert.ThrowsAsync<ApplicationException>(() => client.JobAsync<int>(Key, () =>
+        {
+            cts.Cancel();
+            throw new ApplicationException("the job's own error");
+        }, cancellationToken: cts.Token));
+
+        Assert.Equal("the job's own error", ex.Message);
+        Assert.Equal("run", Assert.Single(http.Requests).QueryValue("state"));
+    }
+
+    [Fact]
+    public async Task A_job_result_is_returned_when_the_callers_token_is_cancelled_meanwhile()
+    {
+        var (client, _) = Build();
+        using var cts = new CancellationTokenSource();
+
+        var result = await client.JobAsync(Key, () =>
+        {
+            cts.Cancel();
+            return Task.FromResult("done");
+        }, cancellationToken: cts.Token);
+
+        Assert.Equal("done", result);
+    }
+
+    [Fact]
+    public async Task A_token_cancelled_before_the_job_starts_cancels_the_job()
+    {
+        var client = new CronitorClient(new CronitorOptions { ApiKey = ApiKey }, new HangingHandler());
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var ran = false;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.JobAsync(Key, () =>
+        {
+            ran = true;
+            return Task.FromResult(0);
+        }, cancellationToken: cts.Token));
+
+        Assert.False(ran);
+    }
+
+    [Fact]
+    public async Task The_fail_message_is_cut_to_the_2000_characters_the_telemetry_api_accepts()
+    {
+        var (client, http) = Build();
+
+        await Assert.ThrowsAsync<ApplicationException>(() =>
+            client.JobAsync<int>(Key, () => throw new ApplicationException(new string('x', 100_000))));
+
+        Assert.Equal(new string('x', 2000), http.Requests[1].QueryValue("message"));
+    }
+
+    [Fact]
+    public async Task A_fail_message_cut_inside_a_surrogate_pair_is_still_sent()
+    {
+        var (client, http) = Build();
+
+        await Assert.ThrowsAsync<ApplicationException>(() =>
+            client.JobAsync<int>(Key, () => throw new ApplicationException(new string('x', 1999) + "\U0001F600 and more")));
+
+        Assert.Equal(new string('x', 1999), http.Requests[1].QueryValue("message"));
+    }
+
+    [Fact]
+    public async Task An_exception_whose_message_cannot_be_read_still_fails_the_job_with_itself()
+    {
+        var (client, http) = Build();
+
+        await Assert.ThrowsAsync<HostileException>(() => client.JobAsync<int>(Key, () => throw new HostileException()));
+
+        Assert.Equal("fail", http.Requests[1].QueryValue("state"));
+    }
+
+    [Fact]
+    public void Job_keeps_the_stack_of_the_original_exception()
+    {
+        var (client, _) = Build();
+
+        var ex = Assert.Throws<ApplicationException>(() => client.Job(Key, ThrowFromHere));
+
+        Assert.Contains(nameof(ThrowFromHere), ex.StackTrace);
+    }
+
+    private static void ThrowFromHere() => throw new ApplicationException("nope");
+
+    private sealed class HostileException : Exception
+    {
+        public override string Message => throw new InvalidOperationException("no message for you");
+    }
 }

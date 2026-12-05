@@ -13,40 +13,48 @@ public sealed class FakeHttpMessageHandler : HttpMessageHandler
 
     public FakeHttpMessageHandler Respond(HttpStatusCode status, string body = "", string contentType = "application/json")
     {
-        _responses.Enqueue(_ => new HttpResponseMessage(status)
+        return Respond(_ => new HttpResponseMessage(status)
         {
             Content = new StringContent(body, System.Text.Encoding.UTF8, contentType),
         });
-        return this;
     }
 
     public FakeHttpMessageHandler Respond(Func<HttpRequestMessage, HttpResponseMessage> factory)
     {
-        _responses.Enqueue(factory);
+        lock (Requests)
+        {
+            _responses.Enqueue(factory);
+        }
+
         return this;
     }
 
     public FakeHttpMessageHandler Throw(Exception exception)
     {
-        _responses.Enqueue(_ => throw exception);
-        return this;
+        return Respond(_ => throw exception);
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-        Requests.Add(new RecordedRequest(request, body));
-        if (_responses.Count == 0)
+        var bytes = request.Content is null ? null : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+        var body = bytes is null ? null : System.Text.Encoding.UTF8.GetString(bytes);
+        Func<HttpRequestMessage, HttpResponseMessage>? respond;
+        lock (Requests)
         {
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            Requests.Add(new RecordedRequest(request, body) { Bytes = bytes });
+            respond = _responses.Count == 0 ? null : _responses.Dequeue();
         }
 
-        return _responses.Dequeue()(request);
+        return respond is null
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") }
+            : respond(request);
     }
 }
 
 public sealed record RecordedRequest(HttpRequestMessage Message, string? Body)
 {
+    public byte[]? Bytes { get; init; }
+
     public HttpMethod Method => Message.Method;
 
     public Uri Uri => Message.RequestUri!;

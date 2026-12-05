@@ -56,7 +56,8 @@ public sealed class Monitor
     /// <summary>
     /// Sends a telemetry ping. Returns <c>true</c> when the ping API answered with a success
     /// status. If no API key is configured, logs an error and returns <c>false</c> without sending.
-    /// Connection failures (after retries) also return <c>false</c> and are logged, never thrown.
+    /// A ping that cannot be sent or delivered (after retries) also returns <c>false</c> and is
+    /// logged, never thrown. Only the cancellation of <paramref name="cancellationToken"/> throws.
     /// </summary>
     public async Task<bool> PingAsync(PingOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -67,12 +68,12 @@ public sealed class Monitor
             return false;
         }
 
-        options ??= new PingOptions();
-        var url = _client.PingUrl(apiKey!, Key) + CronitorClient.BuildQuery(BuildPingParameters(options));
-        using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
         try
         {
-            using var response = await _client.SendAsync(request, CronitorOptions.PingTimeout, cancellationToken).ConfigureAwait(false);
+            options ??= new PingOptions();
+            var url = _client.PingUrl(apiKey!, Key) + CronitorClient.BuildQuery(BuildPingParameters(options));
+            using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
+            using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _client.Logger.LogError("Ping for monitor '{Key}' failed with HTTP {Status}.", Key, (int)response.StatusCode);
@@ -80,12 +81,27 @@ public sealed class Monitor
 
             return response.IsSuccessStatusCode;
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _client.Logger.LogError(ex, "Ping for monitor '{Key}' could not be delivered.", Key);
+            // The exception is left out of the log entry: its text can hold the ping URL, and so the API key.
+            _client.Logger.LogError("Ping for monitor '{Key}' could not be delivered: {Error}.", Key, ex.GetType().Name);
             return false;
         }
     }
+
+    /// <summary>
+    /// Sends an exception to Cronitor error tracking, bound to this monitor and its environment.
+    /// <see cref="CaptureOptions.Monitor"/> is ignored. See <see cref="CronitorClient.CaptureException"/>.
+    /// </summary>
+    public string? CaptureException(Exception? exception, CaptureOptions? options = null) =>
+        _client.SendException(exception, options, Key, Environment, CronitorClient.ManualMechanism, handled: true);
+
+    /// <summary>
+    /// Sends a message to Cronitor error tracking, bound to this monitor and its environment.
+    /// <see cref="CaptureOptions.Monitor"/> is ignored. See <see cref="CronitorClient.CaptureMessage"/>.
+    /// </summary>
+    public string? CaptureMessage(string? message, CaptureOptions? options = null) =>
+        _client.SendMessage(message, options, Key, Environment);
 
     /// <summary>Sends a ping with <c>state=ok</c>, manually resetting the monitor to a passing state.</summary>
     public Task<bool> OkAsync(CancellationToken cancellationToken = default) =>
@@ -113,7 +129,7 @@ public sealed class Monitor
 
         var url = _client.MonitorApiUrl(Key, $"/pause/{hours.ToString(CultureInfo.InvariantCulture)}");
         using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: true);
-        using var response = await _client.SendAsync(request, CronitorOptions.PingTimeout, cancellationToken).ConfigureAwait(false);
+        using var response = await _client.SendAsync(request, _client.Options.Timeout, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new MonitorNotFoundException($"Monitor '{Key}' not found");

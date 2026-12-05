@@ -8,8 +8,10 @@ In this guide:
 - [Installation](#installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
+- [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 2.0](#upgrading-to-20)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 
@@ -45,6 +47,8 @@ cronitor.Job("send-invoices", () => SendInvoices());
 ```
 
 The job wrapper sends `run` when your function starts and `complete` (with the stringified return value as the message and the elapsed `duration` metric) when it returns. Pass `new JobOptions { LogOutput = false }` to omit the return value, or `new JobOptions { Environment = "staging" }` to tag the events with an environment.
+
+With an ingest key configured, the exception that fails a job is also sent to [Error Tracking](#exceptions-inside-jobasync-and-job).
 
 #### You can provide monitor attributes that will be synced when your app starts
 
@@ -106,6 +110,119 @@ await monitor.PingAsync(new PingOptions
 
 `PingAsync` never throws: it returns `true` when the ping was accepted and `false` (logging an error) when no API key is configured or the ping could not be delivered after retries.
 
+## Error Tracking
+
+Cronitor captures exceptions and messages natively, with no extra dependency. Events are sent from a background task, so your application is never slowed down or interrupted by the network: each request times out after `CronitorOptions.IngestTimeout` (default 5 seconds), and nothing is ever thrown to your code. A send that fails is logged as a warning once; later failures are not logged until a send succeeds.
+
+Set `CronitorOptions.IngestKey` (or the `CRONITOR_INGEST_KEY` environment variable) to the ingest key of an Error App, created in the Cronitor dashboard or with `CreateErrorAppAsync`. `IngestUrl` is optional and defaults to `https://cronitor.link`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.cronitor.link`:
+
+```csharp
+using Cronitor;
+
+var cronitor = new CronitorClient(new CronitorOptions
+{
+    ApiKey = "apiKey123",
+    IngestKey = "<ingest key>", // or CRONITOR_INGEST_KEY
+    // IngestUrl = "https://eu.cronitor.link", // EU accounts only, or CRONITOR_INGEST_URL
+    Environment = "production", // optional, or CRONITOR_ENVIRONMENT
+    Release = "2.4.1", // optional, or CRONITOR_RELEASE
+});
+```
+
+#### Capturing exceptions and messages
+
+```csharp
+try
+{
+    ImportOrders();
+}
+catch (Exception ex)
+{
+    cronitor.CaptureException(ex, new CaptureOptions
+    {
+        Monitor = "import-orders",
+        Level = CaptureLevel.Error,
+        Tags = new Dictionary<string, string> { ["region"] = "us-east-1" },
+        Extra = new Dictionary<string, object?> { ["batch"] = 42 },
+        Fingerprint = new[] { "import-orders", "timeout" },
+    });
+}
+
+cronitor.CaptureMessage("Disk 90% full", new CaptureOptions
+{
+    Level = CaptureLevel.Warning,
+    Tags = new Dictionary<string, string> { ["host"] = "worker-1" },
+    Extra = new Dictionary<string, object?> { ["mount"] = "/var" },
+    Fingerprint = new[] { "disk-space-warning" },
+});
+
+// bound to a monitor and its environment
+var monitor = cronitor.Monitor("import-orders");
+monitor.CaptureException(ex);
+monitor.CaptureMessage("Import finished with warnings", new CaptureOptions { Level = CaptureLevel.Warning });
+```
+
+`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. Local variables are never sent. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event is trimmed to stay under 1 MB.
+
+Up to 1,000 events wait to be sent; more are dropped. Call `Flush` or `FlushAsync` to wait for queued events, for example before a process or a serverless handler ends. It waits at most the given time (2 seconds by default) and returns `false` if the events were not all sent by then. Disposing the client, and the end of the process, also wait up to 2 seconds.
+
+```csharp
+cronitor.Flush(TimeSpan.FromSeconds(2));
+await cronitor.FlushAsync(TimeSpan.FromSeconds(2));
+```
+
+#### Exceptions inside `JobAsync` and `Job`
+
+When a wrapped job throws, the `fail` ping is sent first (best effort), then an unhandled exception event with the full stack trace, bound to the same monitor and run series. The wrapper waits up to 2 seconds for that event to be sent, then rethrows the job's exception unchanged. Without an ingest key the wrapper sends and logs nothing new.
+
+Auto-capture is on by default. Turn it off for every job or for one job:
+
+```csharp
+cronitor.Options.CaptureExceptions = false;
+
+await cronitor.JobAsync("import-orders", ImportOrdersAsync, new JobOptions { CaptureExceptions = false });
+```
+
+An exception is sent once: if your code already passed it to `CaptureException`, or an inner job captured it, it is not sent again when it leaves the job. The same exception passed to `CaptureException` twice is sent twice.
+
+Exceptions and messages captured while a job runs are bound to its monitor and run series when you name no other monitor. `cronitor.CurrentJob` returns the running job. The binding is an `AsyncLocal`: it follows `await`, `Task.Run`, `Parallel` and threads started inside the job. It does not reach threads, timers or hosted services that were started before the job, nor work queued with `ExecutionContext.SuppressFlow` or `ThreadPool.UnsafeQueueUserWorkItem`. Pass `Monitor` and `Series` in `CaptureOptions` for captures made there.
+
+#### Managing Error Apps and Error Groups
+
+Use `ErrorApp` and `ErrorGroup` with your REST API key (`CronitorOptions.ApiKey`):
+
+```csharp
+using Cronitor;
+
+var cronitor = new CronitorClient(new CronitorOptions { ApiKey = "apiKey123" });
+
+// Create and manage Error Apps
+var app = await cronitor.CreateErrorAppAsync("Billing API");
+Console.WriteLine($"{app.Key} {app.IngestKey}");
+
+var apps = await cronitor.ListErrorAppsAsync(new ErrorAppListOptions { Page = 1, PageSize = 50 });
+await app.UpdateAsync(name: "Payments API");
+await app.RotateKeyAsync(); // refreshes app.IngestKey; the old key stops working immediately
+await app.DeleteAsync();
+
+// Query and triage Error Groups
+var groups = await cronitor.ListErrorGroupsAsync(new ErrorGroupListOptions
+{
+    App = "app_0123456789abcdef",
+    Status = "open",
+    Env = "production",
+});
+var group = cronitor.ErrorGroup("err_0123456789abcdef");
+var data = await group.FetchAsync(); // also available afterwards as group.Data
+Console.WriteLine(data.GetProperty("title").GetString());
+await group.UpdateAsync("resolved", env: "production");
+
+var events = await group.EventsAsync(env: "production", limit: 25);
+var first = await group.EventAsync(events.GetProperty("data")[0].GetProperty("event_id").GetString()!);
+```
+
+`ListErrorAppsAsync` and `ListErrorGroupsAsync` return one page (`Page`, `PageSize`, default 50 rows). Set `AutoPaginate = true` to fetch every page. The API returns at most 200 rows in a page, so a larger `PageSize` is sent as 200.
+
 ## Configuring Monitors
 
 ### YAML Configuration File
@@ -134,7 +251,7 @@ cronitor.Options.Timeout = TimeSpan.FromSeconds(30);
 await cronitor.ApplyConfigAsync();
 ```
 
-The `cronitor.yaml` file includes three top level keys `jobs`, `checks`, `heartbeats`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
+The `cronitor.yaml` file supports four top level keys: `jobs`, `checks`, `heartbeats`, and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes). Monitors under `errors` have `type: error`; their `error` object and `error.*` assertions are described in the [Errors API](https://cronitor.io/docs/errors-api#error-alerting-typeerror-monitors) documentation.
 
 ```yaml
 jobs:
@@ -176,6 +293,18 @@ heartbeats:
             alerts: ['deploys-slack']
             events: true # send alert when the event occurs
 
+errors:
+    billing-errors:
+        error: # which error events this monitor watches
+            apps:
+                - app_0123456789abcdef
+            level: [error, fatal]
+        assertions: # when it alerts
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
+        notify:
+            - devops-alert-pagerduty
+
 ```
 #### Async Uploads
 If you are working with large YAML files (300+ monitors), you may hit timeouts when trying to sync monitors in a single http request. This workload to be processed asynchronously by adding the key `async: true` to the config file. The request will immediately return a `batch_key`. If a `webhook_url` parameter is included, Cronitor will POST to that URL with the results of the background processing and will include the `batch_key` matching the one returned in the initial response.
@@ -204,6 +333,14 @@ var monitors = await cronitor.PutAsync(new object[]
         ["schedule"] = "every 45 seconds",
         ["request"] = new Dictionary<string, object?> { ["url"] = "https://cronitor.io" },
         ["assertions"] = new[] { "response.code = 200", "response.time < 600ms" },
+    },
+    new Dictionary<string, object?>
+    {
+        ["type"] = "error",
+        ["key"] = "new-billing-errors",
+        ["error"] = new Dictionary<string, object?> { ["apps"] = new[] { "app_0123456789abcdef" } },
+        ["assertions"] = new[] { "error.new = 0" },
+        ["notify"] = new[] { "devops-alerts-slack" },
     },
 });
 ```
@@ -285,10 +422,14 @@ All exceptions derive from `CronitorException`:
 | Exception | Raised when |
 | --- | --- |
 | `MonitorNotFoundException` | the Monitor API returns 404 for a key |
+| `ErrorAppNotFoundException` | the API returns 404 for an Error App key |
+| `ErrorGroupNotFoundException` | the API returns 404 for an error group key or event id |
 | `ConfigValidationException` | no config path is set or the config file cannot be read |
-| `ApiValidationException` | the Monitor API rejects a put with 400 |
-| `AuthenticationException` | a call that needs an API key was made without one |
-| `CronitorApiException` | any other unexpected Monitor API response (carries `StatusCode`) |
+| `ApiValidationException` | the API rejects a put or the attributes of an Error App or error group with 400 (or 422) |
+| `AuthenticationException` | a call that needs an API key was made without one, or the error API rejected the key (401/403) |
+| `CronitorApiException` | any other unexpected API response (carries `StatusCode`) |
+
+Capturing exceptions and messages never throws.
 
 ## Package Configuration
 
@@ -305,14 +446,27 @@ var options = new CronitorOptions
     Environment = "cluster_1_prod",
     Timeout = TimeSpan.FromSeconds(10), // CRONITOR_TIMEOUT
     ConfigPath = "./cronitor.yaml", // CRONITOR_CONFIG
+    IngestKey = "<ingest key>", // CRONITOR_INGEST_KEY
+    IngestUrl = "https://cronitor.link", // CRONITOR_INGEST_URL
+    IngestTimeout = TimeSpan.FromSeconds(5), // CRONITOR_INGEST_TIMEOUT
+    Release = "2.4.1", // CRONITOR_RELEASE
+    CaptureExceptions = true,
 };
 
 var cronitor = new CronitorClient(options);
 ```
 
+- `ApiKey` (`CRONITOR_API_KEY`): REST API key, used for the Monitor API, error API and telemetry pings.
+- `Timeout` (`CRONITOR_TIMEOUT`, seconds): time allowed for calls to the REST API (default 10 seconds). A value that is not a positive number is ignored and 10 seconds is used. It does not apply to pings or error events.
+- `IngestKey` (`CRONITOR_INGEST_KEY`): ingest key of an Error App, used to capture exceptions and messages. Nothing is captured without it. It is a bare key: a URL or a DSN is not accepted.
+- `IngestUrl` (`CRONITOR_INGEST_URL`): the one host that telemetry pings and error events are sent to (default `https://cronitor.link`). EU accounts set it to `https://eu.cronitor.link`. A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<api key>/<monitor>` and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
+- `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds): time allowed for each request to the ingest host, that is every telemetry ping and every error event (default 5 seconds). A value that is not a positive number is ignored and 5 seconds is used.
+- `Release` (`CRONITOR_RELEASE`): your application's release, sent with each event.
+- `CaptureExceptions`: whether the job wrapper sends the exception that fails a job (default `true`). `JobOptions.CaptureExceptions` overrides it for one job.
+
 Per-monitor overrides are available as well: `cronitor.Monitor("key", apiKey: "...", apiVersion: "...", environment: "...")`.
 
-Requests are retried up to 3 times with exponential backoff (0.3s base) on connection errors and 5xx responses. Logging goes through an optional `Microsoft.Extensions.Logging.ILogger` passed to the client (`new CronitorClient(options, logger: logger)`). For tests, pass your own `HttpMessageHandler` and override `PingBaseUrl` / `MonitorApiBaseUrl` on the options to point at a local server.
+Requests are retried up to 3 times with exponential backoff (0.3s base) on connection errors and 5xx responses. Logging goes through an optional `Microsoft.Extensions.Logging.ILogger` passed to the client (`new CronitorClient(options, logger: logger)`). For tests, pass your own `HttpMessageHandler` and override `IngestUrl` / `MonitorApiBaseUrl` on the options to point at a local server. A handler you pass also receives error events, without the retry handler. Error events are never sent to a redirect target: the default handler does not follow redirects, and if your handler follows one, error events stop and an error is logged.
 
 #### Bring your own HttpClient
 
@@ -325,7 +479,19 @@ services.AddHttpClient("cronitor")
 var cronitor = new CronitorClient(httpClientFactory.CreateClient("cronitor"), options);
 ```
 
-The default constructor wires the retry handler in for you.
+The default constructor wires the retry handler in for you. Error events are posted through the `HttpClient` you pass, so give it a handler with `AllowAutoRedirect = false`.
+
+## Upgrading to 2.0
+
+Version 2.0 adds error tracking and changes these existing behaviors:
+
+- **`CronitorOptions.PingBaseUrl` and `CronitorOptions.DefaultPingBaseUrl` are removed.** Telemetry pings and error events both go to `CronitorOptions.IngestUrl` (`CRONITOR_INGEST_URL`), which defaults to `https://cronitor.link`; pings go to `/p` under it. If you set `PingBaseUrl`, set `IngestUrl` to the same host without `/p` instead. EU accounts use `IngestUrl = "https://eu.cronitor.link"`. Code that sets `PingBaseUrl` no longer compiles. A `CRONITOR_INGEST_URL` variable in the environment moves pings as well as error events.
+- **The static `CronitorOptions.PingTimeout` is removed.** Pings time out after `CronitorOptions.IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds), which defaults to 5 seconds and applies to pings and error events. Read `CronitorOptions.DefaultIngestTimeout` for the default. `Timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API. This includes `Monitor.PauseAsync` and `UnpauseAsync`, which used the 5 second ping timeout in 1.x. If you need EU pings with a longer timeout: `new CronitorOptions { IngestUrl = "https://eu.cronitor.link", IngestTimeout = TimeSpan.FromSeconds(10) }`.
+- **A `CRONITOR_TIMEOUT` that is not a positive number falls back to 10 seconds.** In 1.x, `new CronitorOptions()` (and so `new CronitorClient()`) threw a `FormatException` for it. `CRONITOR_INGEST_TIMEOUT` falls back to 5 seconds the same way.
+- **`Monitor.PingAsync` returns `false` for any ping it cannot send.** In 1.x, only connection failures and timeouts returned `false`; anything else, such as a ping URL that cannot be built from an `IngestUrl` like `"not a url"`, was thrown. Only the cancellation of the `CancellationToken` you pass throws.
+- **`JobAsync` and `Job` keep the outcome of the job whatever happens to its pings.** They return the job's result, or rethrow the job's own exception. When the `CancellationToken` you pass is cancelled while the job runs, the `complete` or `fail` ping is not sent and no `OperationCanceledException` is thrown in place of the job's outcome. A token cancelled before the job starts still stops it from running.
+
+Nothing else changes until you set `CronitorOptions.IngestKey` (`CRONITOR_INGEST_KEY`): without it no error events are sent, and `JobAsync` and `Job` send the same pings as in 1.x.
 
 ## Roadmap
 

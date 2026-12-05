@@ -42,31 +42,38 @@ public sealed partial class CronitorClient : IDisposable
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly IngestTransport _transport;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
-    /// <see cref="RetryingHttpMessageHandler"/> is used.
+    /// <see cref="RetryingHttpMessageHandler"/> is used, and error events are posted through a
+    /// handler of their own that does not follow redirects. A <paramref name="handler"/> given
+    /// here receives pings and API calls through the retry handler, and error events directly.
     /// </summary>
     public CronitorClient(CronitorOptions? options = null, HttpMessageHandler? handler = null, ILogger? logger = null)
-        : this(BuildHttpClient(options ?? new CronitorOptions(), handler), true, options, logger)
+        : this(BuildHttpClient(options ?? new CronitorOptions(), handler), true, handler, options, logger)
     {
     }
 
     /// <summary>
     /// Creates a client around an existing <see cref="HttpClient"/>. Retries are only applied if the
-    /// client's pipeline already contains a <see cref="RetryingHttpMessageHandler"/>.
+    /// client's pipeline already contains a <see cref="RetryingHttpMessageHandler"/>. Error events
+    /// are posted through the same client, which should not follow redirects.
     /// </summary>
     public CronitorClient(HttpClient httpClient, CronitorOptions? options = null, ILogger? logger = null)
-        : this(httpClient ?? throw new ArgumentNullException(nameof(httpClient)), false, options, logger)
+        : this(httpClient ?? throw new ArgumentNullException(nameof(httpClient)), false, null, options, logger)
     {
     }
 
-    private CronitorClient(HttpClient http, bool ownsHttp, CronitorOptions? options, ILogger? logger)
+    private CronitorClient(HttpClient http, bool ownsHttp, HttpMessageHandler? handler, CronitorOptions? options, ILogger? logger)
     {
         _http = http;
         _ownsHttp = ownsHttp;
         Options = options ?? new CronitorOptions();
         Logger = logger ?? NullLogger.Instance;
+        _transport = !ownsHttp ? new IngestTransport(Options, Logger, () => http, ownsHttp: false)
+            : handler is not null ? new IngestTransport(Options, Logger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
+            : new IngestTransport(Options, Logger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
     }
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
@@ -196,7 +203,8 @@ public sealed partial class CronitorClient : IDisposable
 
     /// <summary>
     /// Creates or updates monitors from a YAML-shaped document with top-level <c>jobs</c>,
-    /// <c>checks</c> and <c>heartbeats</c> keys, and returns the document the API sent back.
+    /// <c>checks</c>, <c>heartbeats</c> and <c>errors</c> keys, and returns the document the API
+    /// sent back.
     /// </summary>
     /// <exception cref="ApiValidationException">The API rejected the monitors (HTTP 400).</exception>
     /// <exception cref="CronitorApiException">The API returned an unexpected response.</exception>
@@ -255,6 +263,7 @@ public sealed partial class CronitorClient : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _transport.Dispose();
         if (_ownsHttp)
         {
             _http.Dispose();
@@ -273,7 +282,7 @@ public sealed partial class CronitorClient : IDisposable
     }
 
     internal string PingUrl(string apiKey, string key) =>
-        $"{Options.PingBaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(apiKey)}/{Uri.EscapeDataString(key)}";
+        $"{IngestEndpoint.BaseUrl(Options.IngestUrl)}/p/{Uri.EscapeDataString(apiKey)}/{Uri.EscapeDataString(key)}";
 
     internal HttpRequestMessage Request(HttpMethod method, string url, string? apiKey, string? apiVersion, bool authenticated)
     {
@@ -303,7 +312,8 @@ public sealed partial class CronitorClient : IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new HttpRequestException($"Request to {request.RequestUri} timed out after {timeout.TotalSeconds:0.##}s.");
+            // Only the host is named: a ping URL holds the API key.
+            throw new HttpRequestException($"Request to {request.RequestUri?.Host} timed out after {timeout.TotalSeconds:0.##}s.");
         }
     }
 
