@@ -174,6 +174,25 @@ public class MonitorApiTests
     }
 
     [Fact]
+    public async Task Pause_uses_the_timeout_option()
+    {
+        var client = new CronitorClient(new CronitorOptions { ApiKey = ApiKey, Timeout = TimeSpan.FromMilliseconds(300) }, new SilentHandler());
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.Monitor(Key).PauseAsync(1));
+
+        Assert.Contains("timed out after 0.3s", error.Message);
+    }
+
+    private sealed class SilentHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    [Fact]
     public async Task Pause_without_api_key_logs_and_returns_false()
     {
         var http = new FakeHttpMessageHandler();

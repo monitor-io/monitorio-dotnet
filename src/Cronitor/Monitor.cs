@@ -16,8 +16,6 @@ namespace Cronitor;
 /// </summary>
 public sealed class Monitor
 {
-    private static readonly TimeSpan PauseTimeout = TimeSpan.FromSeconds(5);
-
     private readonly CronitorClient _client;
     private readonly string? _apiKey;
     private readonly string? _apiVersion;
@@ -131,7 +129,7 @@ public sealed class Monitor
 
         var url = _client.MonitorApiUrl(Key, $"/pause/{hours.ToString(CultureInfo.InvariantCulture)}");
         using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: true);
-        using var response = await _client.SendAsync(request, PauseTimeout, cancellationToken).ConfigureAwait(false);
+        using var response = await _client.SendAsync(request, _client.Options.Timeout, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new MonitorNotFoundException($"Monitor '{Key}' not found");

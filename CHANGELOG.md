@@ -18,6 +18,8 @@ from 1.x.
   (`CRONITOR_TIMEOUT`) applies to REST API calls.
 - A `CRONITOR_TIMEOUT` that is not a positive number gives the 10 second default instead of
   throwing a `FormatException` from `new CronitorOptions()`.
+- `Monitor.PauseAsync` and `UnpauseAsync` use `Timeout` (`CRONITOR_TIMEOUT`, default 10
+  seconds), like every other REST API call. In 1.x they used the 5 second ping timeout.
 - `Monitor.PingAsync` returns `false` for any ping it cannot send, for example to a URL that
   cannot be built, instead of throwing. Only the cancellation of its token throws.
 - `JobAsync` / `Job` return the job's result, or rethrow the job's own exception, whatever
