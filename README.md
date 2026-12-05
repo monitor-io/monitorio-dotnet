@@ -11,6 +11,7 @@ In this guide:
 - [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 2.0](#upgrading-to-20)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 
@@ -479,6 +480,18 @@ var cronitor = new CronitorClient(httpClientFactory.CreateClient("cronitor"), op
 ```
 
 The default constructor wires the retry handler in for you. Error events are posted through the `HttpClient` you pass, so give it a handler with `AllowAutoRedirect = false`.
+
+## Upgrading to 2.0
+
+Version 2.0 adds error tracking and changes these existing behaviors:
+
+- **`CronitorOptions.PingBaseUrl` and `CronitorOptions.DefaultPingBaseUrl` are removed.** Telemetry pings and error events both go to `CronitorOptions.IngestUrl` (`CRONITOR_INGEST_URL`), which defaults to `https://cronitor.link`; pings go to `/p` under it. If you set `PingBaseUrl`, set `IngestUrl` to the same host without `/p` instead. EU accounts use `IngestUrl = "https://eu.cronitor.link"`. Code that sets `PingBaseUrl` no longer compiles. A `CRONITOR_INGEST_URL` variable in the environment moves pings as well as error events.
+- **The static `CronitorOptions.PingTimeout` is removed.** Pings time out after `CronitorOptions.IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds), which defaults to 5 seconds and applies to pings and error events. Read `CronitorOptions.DefaultIngestTimeout` for the default. `Timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API. If you need EU pings with a longer timeout: `new CronitorOptions { IngestUrl = "https://eu.cronitor.link", IngestTimeout = TimeSpan.FromSeconds(10) }`.
+- **A `CRONITOR_TIMEOUT` that is not a positive number falls back to 10 seconds.** In 1.x, `new CronitorOptions()` (and so `new CronitorClient()`) threw a `FormatException` for it. `CRONITOR_INGEST_TIMEOUT` falls back to 5 seconds the same way.
+- **`Monitor.PingAsync` returns `false` for any ping it cannot send.** In 1.x, only connection failures and timeouts returned `false`; anything else, such as a ping URL that cannot be built from an `IngestUrl` like `"not a url"`, was thrown. Only the cancellation of the `CancellationToken` you pass throws.
+- **`JobAsync` and `Job` keep the outcome of the job whatever happens to its pings.** They return the job's result, or rethrow the job's own exception. When the `CancellationToken` you pass is cancelled while the job runs, the `complete` or `fail` ping is not sent and no `OperationCanceledException` is thrown in place of the job's outcome. A token cancelled before the job starts still stops it from running.
+
+Nothing else changes until you set `CronitorOptions.IngestKey` (`CRONITOR_INGEST_KEY`): without it no error events are sent, and `JobAsync` and `Job` send the same pings as in 1.x.
 
 ## Roadmap
 
