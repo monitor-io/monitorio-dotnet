@@ -17,9 +17,9 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
-          # Format once. Rules differ across SDKs, and only the .NET 10 SDK
+          # Format once. Rules differ across SDKs, and only the .NET 11 SDK
           # can load every TFM the test project multi-targets.
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
       - name: Restore
         run: dotnet restore
       - name: Check formatting
@@ -43,17 +43,21 @@ jobs:
             framework: "net9.0"
           - dotnet-version: "10.0.x"
             framework: "net10.0"
+          - dotnet-version: "11.0.x"
+            framework: "net11.0"
     steps:
       - uses: actions/checkout@v7
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
-          # The test project lists net8.0;net9.0;net10.0. An SDK older than a
-          # listed TFM fails with NETSDK1045 before --framework is applied,
-          # and the test host does not roll forward onto a newer runtime.
+          # The test project lists net8.0;net9.0;net10.0;net11.0. An SDK older
+          # than a listed TFM fails with NETSDK1045 before --framework is
+          # applied, and the test host does not roll forward onto a newer
+          # runtime.
           dotnet-version: |
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Run Tests
         run: dotnet test --framework ${{ matrix.framework }}
