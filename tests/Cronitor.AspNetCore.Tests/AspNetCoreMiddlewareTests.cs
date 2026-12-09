@@ -5,6 +5,7 @@ using System.Text.Json;
 using Cronitor.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -68,6 +69,9 @@ public class AspNetCoreMiddlewareTests
         Assert.Equal("checkout failed for 42", syncEx.GetProperty("value").GetString());
         Assert.Equal("AspNetCore.UnhandledException", syncEx.GetProperty("mechanism").GetProperty("type").GetString());
         Assert.False(syncEx.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+        Assert.DoesNotContain(
+            syncEx.GetProperty("stacktrace").GetProperty("frames").EnumerateArray(),
+            f => f.TryGetProperty("module", out var m) && IsSdkModule(m.GetString()));
 
         var req = syncEv.GetProperty("request");
         Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/orders/42/checkout", req.GetProperty("url").GetString());
@@ -599,6 +603,227 @@ public class AspNetCoreMiddlewareTests
         Assert.Equal(HttpStatusCode.InternalServerError, (await explicitApp.Http.GetAsync("/explicit")).StatusCode);
         Assert.Equal("GET /explicit", explicitApp.Harness.Event().GetProperty("transaction").GetString());
     }
+
+    [Fact]
+    public async Task ProxyPiiHeadersSensitiveNamesRefererAndAnonymousClaimsUserFiltering()
+    {
+        static void MapEndpoints(WebApplication web)
+        {
+            web.MapGet("/boom", () => { throw new InvalidOperationException("boom"); });
+            web.MapPost("/form", async (HttpContext ctx) =>
+            {
+                _ = await ctx.Request.ReadFormAsync();
+                throw new InvalidOperationException("form boom");
+            });
+            web.MapPost("/json", async (HttpContext ctx) =>
+            {
+                using var reader = new StreamReader(ctx.Request.Body);
+                _ = await reader.ReadToEndAsync();
+                throw new InvalidOperationException("json boom");
+            });
+        }
+
+        static HttpRequestMessage BuildProxyRequest()
+        {
+            var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                "/boom?keyword=hello&PHPSESSID=s1&jwt=j1&SAMLResponse=sm1&credential=c1&X-Amz-Credential=c2&accesskey=k1&privatekey=k2&signingkey=k3&bearer=b1&sso=o1");
+            req.Headers.TryAddWithoutValidation("X-Original-Forwarded-For", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("Fastly-Client-IP", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("X-Azure-ClientIP", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("X-Envoy-External-Address", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("Remote-Addr", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("Remote-User", "ada");
+            req.Headers.TryAddWithoutValidation("X-MS-CLIENT-PRINCIPAL-NAME", "ada@example.com");
+            req.Headers.TryAddWithoutValidation("X-MS-CLIENT-PRINCIPAL-ID", "uid-1");
+            req.Headers.TryAddWithoutValidation("X-MS-CLIENT-PRINCIPAL", "base64-principal-blob");
+            req.Headers.TryAddWithoutValidation("X-Amzn-Oidc-Identity", "sub-1");
+            req.Headers.TryAddWithoutValidation("X-Amzn-Oidc-Data", "jwt-oidc-data");
+            req.Headers.TryAddWithoutValidation("X-Goog-IAP-JWT-Assertion", "jwt-iap");
+            req.Headers.TryAddWithoutValidation("Cf-Access-Jwt-Assertion", "jwt-cf");
+            req.Headers.TryAddWithoutValidation("X-Session-Id", "sess-123");
+            req.Headers.TryAddWithoutValidation("Stripe-Signature", "sig-123");
+            req.Headers.TryAddWithoutValidation("X-JWT-Assertion", "jwt-123");
+            req.Headers.TryAddWithoutValidation("X-Keyword", "keep-me");
+            req.Headers.TryAddWithoutValidation("Referer", "https://app.example.com/reset?token=tok-1&password=pw-1&page=2#top");
+            req.Headers.TryAddWithoutValidation("Origin", "https://app.example.com?jwt=tok-2&ok=1");
+            return req;
+        }
+
+        // SendDefaultPii = false + IncludeUserFromClaims = true on anonymous request.
+        await using (var app = await KestrelTestApp.StartAsync(
+            configureCore: o => o.SendDefaultPii = false,
+            configureAspNetCore: a =>
+            {
+                a.IncludeUserFromClaims = true;
+                a.CaptureRequestBody = true;
+            },
+            configureApp: MapEndpoints))
+        {
+            using var req = BuildProxyRequest();
+            using var resp = await app.Http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+
+            var ev = app.Harness.Event();
+            Assert.False(ev.TryGetProperty("user", out _));
+
+            var request = ev.GetProperty("request");
+            var qs = request.GetProperty("query_string").GetString()!;
+            Assert.Contains("keyword=hello", qs);
+            foreach (var key in new[] { "PHPSESSID", "jwt", "SAMLResponse", "credential", "X-Amz-Credential", "accesskey", "privatekey", "signingkey", "bearer", "sso" })
+            {
+                Assert.Contains($"{key}=[Filtered]", qs);
+            }
+
+            var headers = request.GetProperty("headers");
+            foreach (var dropped in new[]
+                     {
+                         "X-Original-Forwarded-For", "Fastly-Client-IP", "X-Azure-ClientIP",
+                         "X-Envoy-External-Address", "Remote-Addr", "Remote-User",
+                         "X-MS-CLIENT-PRINCIPAL-NAME", "X-MS-CLIENT-PRINCIPAL-ID", "X-MS-CLIENT-PRINCIPAL",
+                         "X-Amzn-Oidc-Identity", "X-Amzn-Oidc-Data", "X-Goog-IAP-JWT-Assertion", "Cf-Access-Jwt-Assertion",
+                     })
+            {
+                Assert.False(headers.TryGetProperty(dropped, out _), $"Expected {dropped} to be omitted");
+            }
+
+            Assert.Equal("[Filtered]", headers.GetProperty("X-Session-Id").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("Stripe-Signature").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("X-JWT-Assertion").GetString());
+            Assert.Equal("keep-me", headers.GetProperty("X-Keyword").GetString());
+            Assert.Equal("https://app.example.com/reset?token=[Filtered]&password=[Filtered]&page=2#top", headers.GetProperty("Referer").GetString());
+            Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=1", headers.GetProperty("Origin").GetString());
+
+            await app.Http.PostAsync("/form", new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["credential"] = "id-token",
+                ["SAMLResponse"] = "saml-blob",
+                ["keyword"] = "visible",
+            }));
+            await app.Http.PostAsync("/json", new StringContent(
+                """{"jwt":"j","privatekey":"p","signingkey":"s","accesskey":"a","credentials":{"u":"ada"},"keyword":"visible"}""",
+                Encoding.UTF8,
+                "application/json"));
+
+            var events = app.Harness.Envelopes().Select(e => e.Event).ToList();
+            var formData = events[1].GetProperty("request").GetProperty("data");
+            Assert.Equal("[Filtered]", formData.GetProperty("credential").GetString());
+            Assert.Equal("[Filtered]", formData.GetProperty("SAMLResponse").GetString());
+            Assert.Equal("visible", formData.GetProperty("keyword").GetString());
+
+            var jsonData = events[2].GetProperty("request").GetProperty("data");
+            foreach (var key in new[] { "jwt", "privatekey", "signingkey", "accesskey", "credentials" })
+            {
+                Assert.Equal("[Filtered]", jsonData.GetProperty(key).GetString());
+            }
+
+            Assert.Equal("visible", jsonData.GetProperty("keyword").GetString());
+        }
+
+        // SendDefaultPii = true: non-JWT proxy headers sent; JWT-bearing headers remain [Filtered].
+        await using (var piiApp = await KestrelTestApp.StartAsync(
+            configureCore: o => o.SendDefaultPii = true,
+            configureApp: MapEndpoints))
+        {
+            using var req = BuildProxyRequest();
+            using var resp = await piiApp.Http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+
+            var headers = piiApp.Harness.Event().GetProperty("request").GetProperty("headers");
+            Assert.Equal("203.0.113.5", headers.GetProperty("Fastly-Client-IP").GetString());
+            Assert.Equal("ada@example.com", headers.GetProperty("X-MS-CLIENT-PRINCIPAL-NAME").GetString());
+            Assert.Equal("uid-1", headers.GetProperty("X-MS-CLIENT-PRINCIPAL-ID").GetString());
+            Assert.Equal("sub-1", headers.GetProperty("X-Amzn-Oidc-Identity").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("X-MS-CLIENT-PRINCIPAL").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("X-Amzn-Oidc-Data").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("X-Goog-IAP-JWT-Assertion").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("Cf-Access-Jwt-Assertion").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task CaptureRequestBodyDoesNotBufferChunkedBodyOver8Kb()
+    {
+        bool? observedCanSeek = null;
+        long? observedContentLength = -1;
+        var observedLength = 0;
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureAspNetCore: a => a.CaptureRequestBody = true,
+            configureApp: web =>
+            {
+                web.MapPost("/chunked", async (HttpContext ctx) =>
+                {
+                    observedContentLength = ctx.Request.ContentLength;
+                    observedCanSeek = ctx.Request.Body.CanSeek;
+                    using var reader = new StreamReader(ctx.Request.Body);
+                    observedLength = (await reader.ReadToEndAsync()).Length;
+                    throw new InvalidOperationException("chunked boom");
+                });
+            });
+
+        var payload = $$"""{"blob":"{{new string('x', 16 * 1024)}}"}""";
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        using var content = new StreamContent(new MemoryStream(bytes));
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/chunked") { Content = content };
+        req.Headers.TransferEncodingChunked = true;
+
+        using var resp = await app.Http.SendAsync(req);
+        Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+        Assert.Null(observedContentLength);
+        Assert.False(observedCanSeek);
+        Assert.Equal(payload.Length, observedLength);
+        Assert.False(app.Harness.Event().GetProperty("request").TryGetProperty("data", out _));
+    }
+
+    [Fact]
+    public async Task DevelopmentExceptionPageCapturesUnhandledWithoutSdkFramesOrHostingDiagnosticsLeak()
+    {
+        using var ingest = new LoopbackIngestServer();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = "Development",
+        });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.UseCronitor(o =>
+        {
+            o.IngestKey = CaptureHarness.IngestKey;
+            o.IngestUrl = ingest.Url;
+            o.CaptureUnhandledExceptions = false;
+        });
+
+        await using var app = builder.Build();
+        app.MapGet("/dev/{id:int}", (int id) => { throw new InvalidOperationException($"dev boom {id}"); });
+        await app.StartAsync();
+
+        var address = app.Services.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()
+            .Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()!
+            .Addresses.First();
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+        using var response = await http.GetAsync("/dev/7?api_key=SECRETVALUE123&page=2");
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+        await app.StopAsync();
+
+        var envelope = Assert.Single(ingest.Envelopes);
+        var ev = envelope.Event;
+        Assert.Equal("GET /dev/{id:int}", ev.GetProperty("transaction").GetString());
+        Assert.DoesNotContain("SECRETVALUE123", ev.GetRawText(), StringComparison.Ordinal);
+
+        var ex = Assert.Single(envelope.Exceptions.EnumerateArray());
+        Assert.Equal("AspNetCore.UnhandledException", ex.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+
+        var frames = ex.GetProperty("stacktrace").GetProperty("frames").EnumerateArray().ToList();
+        Assert.DoesNotContain(frames, f => f.TryGetProperty("module", out var m) && IsSdkModule(m.GetString()));
+    }
+
+    private static bool IsSdkModule(string? module) =>
+        !string.IsNullOrEmpty(module)
+        && module!.StartsWith("Cronitor.", StringComparison.Ordinal)
+        && !module.StartsWith("Cronitor.AspNetCore.Tests.", StringComparison.Ordinal)
+        && !module.StartsWith("Cronitor.Tests.", StringComparison.Ordinal);
 
     private sealed class CustomIgnoredException : Exception
     {

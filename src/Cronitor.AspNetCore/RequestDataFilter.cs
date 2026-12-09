@@ -13,14 +13,21 @@ internal static class RequestDataFilter
 {
     internal const string FilteredValue = "[Filtered]";
 
-    private static readonly HashSet<string> ForwardingHeaders = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly string[] PiiHeaderSubstrings =
     {
-        "X-Forwarded-For",
-        "Forwarded",
-        "X-Real-IP",
-        "CF-Connecting-IP",
-        "True-Client-IP",
-        "X-Client-IP",
+        "cf-connecting-ip",
+        "forwarded",
+        "client-ip",
+        "clientip",
+        "real-ip",
+        "remote-",
+        "envoy-external-address",
+        "-user",
+        "x-ms-client-principal",
+        "x-amzn-oidc",
+        "x-goog-iap",
+        "cf-access",
+        "x-forwarded",
     };
 
     private static readonly HashSet<string> ExactSensitiveHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -35,16 +42,14 @@ internal static class RequestDataFilter
         "X-Xsrf-Token",
     };
 
-    private static readonly string[] SensitiveHeaderSubstrings =
+    private static readonly string[] JwtHeaderSubstrings =
     {
-        "token",
-        "secret",
-        "password",
-        "key",
-        "auth",
+        "jwt",
+        "assertion",
+        "oidc-data",
     };
 
-    private static readonly string[] SensitiveParamSubstrings =
+    private static readonly string[] SensitiveSubstrings =
     {
         "password",
         "passwd",
@@ -54,6 +59,12 @@ internal static class RequestDataFilter
         "authorization",
         "signature",
         "session",
+        "sessid",
+        "jwt",
+        "bearer",
+        "credential",
+        "saml",
+        "sso",
         "creditcard",
         "cardnumber",
         "cvv",
@@ -63,7 +74,7 @@ internal static class RequestDataFilter
         "xsrf",
     };
 
-    private static readonly HashSet<string> SensitiveParamSegments = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> SensitiveSegments = new(StringComparer.OrdinalIgnoreCase)
     {
         "password",
         "passwd",
@@ -160,7 +171,7 @@ internal static class RequestDataFilter
                 continue;
             }
 
-            if (!sendDefaultPii && ForwardingHeaders.Contains(name))
+            if (!sendDefaultPii && IsPiiHeaderName(name))
             {
                 continue;
             }
@@ -168,6 +179,11 @@ internal static class RequestDataFilter
             if (IsSensitiveHeaderName(name))
             {
                 result[name] = FilteredValue;
+            }
+            else if (name.Equals(HeaderNames.Referer, StringComparison.OrdinalIgnoreCase)
+                     || name.Equals(HeaderNames.Origin, StringComparison.OrdinalIgnoreCase))
+            {
+                result[name] = FilterUrlQuery(header.Value.ToString());
             }
             else
             {
@@ -276,22 +292,37 @@ internal static class RequestDataFilter
         return null;
     }
 
-    public static bool IsSensitiveHeaderName(string name)
+    public static bool IsPiiHeaderName(string name)
     {
-        if (ExactSensitiveHeaders.Contains(name))
+        if (string.IsNullOrEmpty(name))
         {
-            return true;
+            return false;
         }
 
-        for (var i = 0; i < SensitiveHeaderSubstrings.Length; i++)
+        for (var i = 0; i < PiiHeaderSubstrings.Length; i++)
         {
-            if (name.IndexOf(SensitiveHeaderSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0)
+            if (name.IndexOf(PiiHeaderSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    public static bool IsSensitiveHeaderName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        if (ExactSensitiveHeaders.Contains(name) || IsJwtHeaderName(name))
+        {
+            return true;
+        }
+
+        return IsSensitiveParameterName(name);
     }
 
     public static bool IsSensitiveParameterName(string name)
@@ -301,15 +332,63 @@ internal static class RequestDataFilter
             return false;
         }
 
-        for (var i = 0; i < SensitiveParamSubstrings.Length; i++)
+        if (name.EndsWith("key", StringComparison.OrdinalIgnoreCase))
         {
-            if (name.IndexOf(SensitiveParamSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0)
+            return true;
+        }
+
+        for (var i = 0; i < SensitiveSubstrings.Length; i++)
+        {
+            if (name.IndexOf(SensitiveSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
         }
 
-        return HasSensitiveSegment(name, SensitiveParamSegments);
+        return HasSensitiveSegment(name, SensitiveSegments);
+    }
+
+    internal static string FilterUrlQuery(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        var queryIndex = value.IndexOf('?');
+        if (queryIndex < 0)
+        {
+            return value;
+        }
+
+        var fragmentIndex = value.IndexOf('#', queryIndex + 1);
+        var rawQuery = fragmentIndex >= 0
+            ? value.Substring(queryIndex + 1, fragmentIndex - queryIndex - 1)
+            : value.Substring(queryIndex + 1);
+        if (rawQuery.Length == 0)
+        {
+            return value;
+        }
+
+        var filtered = FilterQueryString(rawQuery) ?? string.Empty;
+        var prefix = value.Substring(0, queryIndex + 1);
+        var suffix = fragmentIndex >= 0 ? value.Substring(fragmentIndex) : string.Empty;
+        return prefix + filtered + suffix;
+    }
+
+    private static bool IsJwtHeaderName(string name)
+    {
+        for (var i = 0; i < JwtHeaderSubstrings.Length; i++)
+        {
+            if (name.IndexOf(JwtHeaderSubstrings[i], StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+        }
+
+        return name.IndexOf("client-principal", StringComparison.OrdinalIgnoreCase) >= 0
+            && name.IndexOf("-name", StringComparison.OrdinalIgnoreCase) < 0
+            && name.IndexOf("-id", StringComparison.OrdinalIgnoreCase) < 0;
     }
 
     public static bool IsSensitiveCookieName(string name)

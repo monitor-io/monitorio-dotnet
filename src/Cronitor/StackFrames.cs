@@ -18,6 +18,12 @@ internal static class StackFrames
 
     private static readonly Assembly OwnAssembly = typeof(StackFrames).Assembly;
 
+    private static readonly HashSet<string> SdkAssemblies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Cronitor.Sdk.AspNetCore",
+        "Cronitor.Sdk.Serilog",
+    };
+
     // The class the compiler generates for an async method or an iterator: <RunAsync>d__4, or <<RunAsync>b__4_0>d for a lambda.
     private static readonly Regex StateMachineType = new(@"^<(?<method>.+)>d(__\d+)?(`\d+)?$", RegexOptions.CultureInvariant);
 
@@ -75,7 +81,7 @@ internal static class StackFrames
             return false;
         }
 
-        if (type.Assembly == OwnAssembly)
+        if (IsSdkAssembly(type.Assembly))
         {
             return true;
         }
@@ -91,6 +97,12 @@ internal static class StackFrames
 
         return IsMarkedHidden(method) || IsMarkedHidden(type);
     }
+
+    internal static bool IsSdkAssembly(Assembly assembly) =>
+        assembly == OwnAssembly || IsSdkAssemblyName(assembly.GetName().Name);
+
+    internal static bool IsSdkAssemblyName(string? assemblyName) =>
+        !string.IsNullOrEmpty(assemblyName) && SdkAssemblies.Contains(assemblyName!);
 
     private static bool IsMarkedHidden(MemberInfo member)
     {

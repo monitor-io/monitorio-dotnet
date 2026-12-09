@@ -405,28 +405,28 @@ app.MapGet("/orders/{id:int}/checkout", (int id) =>
 app.Run();
 ```
 
-`IWebHostBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, and `services.AddCronitorAspNetCore(...)` are available for classic hosting setups. For explicit middleware placement, call `app.UseCronitor()`; calling it alongside `UseCronitor()` or `AddCronitorAspNetCore()` does not double-register the middleware.
+`IWebHostBuilder.UseCronitor(...)` (inside `ConfigureWebHostDefaults`), `IHostBuilder.UseCronitor(...)` (0-argument or 2-argument overloads), and `services.AddCronitorAspNetCore(...)` are available for classic hosting setups. Note that calling `UseCronitor(Action<CronitorOptions>)` on `IHostBuilder`, or calling `UseCronitor(...)` on an `IHostApplicationBuilder`-typed reference, binds to the core `Cronitor.Sdk` overload and does not add the middleware; call `WebApplicationBuilder.UseCronitor(...)`, `webBuilder.UseCronitor(...)` inside `ConfigureWebHostDefaults`, or `services.AddCronitorAspNetCore(...)` instead. For explicit middleware placement, call `app.UseCronitor()`; calling it alongside `UseCronitor()` or `AddCronitorAspNetCore()` is deduplicated per request so scope, breadcrumbs, and exception capture run once.
 
 For every request, the middleware:
 
 - Isolates an `AsyncLocal` scope (`PushScope()`) so one request's user, tags, and breadcrumbs never leak into another.
-- Captures unhandled exceptions with mechanism `AspNetCore.UnhandledException`, `handled: false`, and level `error`, then rethrows so ASP.NET Core's own error handling (500 response, developer exception page, or `UseExceptionHandler`) is unchanged. Errors handled by `UseExceptionHandler` are captured once via `IExceptionHandlerFeature` with `handled: false` and deduplicated if already captured.
+- Captures unhandled exceptions with mechanism `AspNetCore.UnhandledException`, `handled: false`, and level `error`, then rethrows so ASP.NET Core's own error handling (500 response, developer exception page, or `UseExceptionHandler`) is unchanged. Errors handled by `UseExceptionHandler` (via `IExceptionHandlerFeature`) and the Development exception page (via `IDeveloperPageExceptionFilter`) are captured once with `handled: false` and deduplicated if already captured.
 - Attaches HTTP request details (`url`, `method`, filtered `query_string`, filtered `headers`, and `env`), the matched route template as `transaction` (e.g. `GET /orders/{id:int}/checkout`, falling back to `METHOD /path`), MVC `route.controller` / `route.action` tags, and a request-start `http` breadcrumb. Request status codes are not captured as events.
 
 #### PII defaults
 
 `CronitorOptions.SendDefaultPii` is `false` by default:
 
-- **With PII off**: `user`, `cookies`, `env.REMOTE_ADDR`, and client-address forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`) are omitted.
-- **Always filtered**: credential-like headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`, and any header containing `token`, `secret`, `password`, `key`, or `auth`) and credential-like query parameters (`password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `access_token`, `auth`, `authorization`, `key`, `sig`, `signature`, `session`, `sid`, `card`, `cvv`, `ssn`) have their values replaced with `[Filtered]`.
-- **With PII on (`SendDefaultPii = true`)**: `user` is populated from `HttpContext.User` claims (`NameIdentifier`, `Name`, `Email`) and `Connection.RemoteIpAddress`, `env.REMOTE_ADDR` and client-IP forwarding headers are included, and `cookies` are attached with session/auth/token/CSRF cookie values replaced with `[Filtered]`.
+- **With PII off**: `user`, `cookies`, `env.REMOTE_ADDR`, and client-address or user-identity proxy headers (`X-Forwarded-*`, `Forwarded*`, `*-Client-IP`, `*ClientIP`, `*-Real-IP`, `CF-Connecting-IP`, `Remote-*`, `X-Envoy-External-Address`, `*-User`, `X-MS-Client-Principal*`, `X-Amzn-Oidc-*`, `X-Goog-IAP-*`, `Cf-Access-*`) are omitted.
+- **Always filtered**: exact credential headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`), JWT/assertion headers (`jwt`, `assertion`, `oidc-data`, `client-principal` without `-name`/`-id`), and any header, query parameter, or captured body key matching the shared sensitive-name rules (substrings `password`, `passwd`, `secret`, `token`, `apikey`, `authorization`, `signature`, `session`, `sessid`, `jwt`, `bearer`, `credential`, `saml`, `sso`, `creditcard`, `cardnumber`, `cvv`, `cvc`, `ssn`, `csrf`, `xsrf`; segments `pwd`, `pass`, `auth`, `key`, `sig`, `sid`, `card`; or names ending with `key`) have their values replaced with `[Filtered]`. Query parameters in `Referer` and `Origin` headers are run through the same query-string filter.
+- **With PII on (`SendDefaultPii = true`)**: `user` is populated from `HttpContext.User` claims (`NameIdentifier`, `Name`, `Email`) and `Connection.RemoteIpAddress`, `env.REMOTE_ADDR` and non-JWT forwarding/identity headers are included, and `cookies` are attached with session/auth/token/CSRF cookie values replaced with `[Filtered]`.
 
 #### ASP.NET Core options (`CronitorAspNetCoreOptions`)
 
-- `CaptureRequestBody` (default `false`): when `true`, buffers and rewinds (`EnableBuffering`) `application/json` and form bodies up to 8 KB, replacing values of credential-like keys with `[Filtered]`. Bodies are never read or buffered when `false`.
+- `CaptureRequestBody` (default `false`): when `true`, buffers and rewinds (`EnableBuffering`) `application/json` and form bodies with a known `Content-Length` up to 8 KB, replacing values of credential-like keys with `[Filtered]`. Bodies are never read or buffered when `false` or when `Content-Length` is unknown (chunked) or over 8 KB.
 - `FilterRequest` (`Func<HttpContext, bool>?`): return `true` to skip Cronitor scoping, breadcrumbs, and unhandled exception capture for a request.
 - `ExceptionFilters` (`IList<Func<Exception, HttpContext, bool>>`, plus `AddExceptionFilter(...)` / `AddExceptionFilter<T>()`): return `true` to ignore an exception. By default ignores `OperationCanceledException` when `HttpContext.RequestAborted` is cancelled, and `BadHttpRequestException`.
-- `IncludeUserFromClaims` (`bool?`, default `null`): overrides whether `HttpContext.User` claims and IP are attached; follows `CronitorOptions.SendDefaultPii` when `null`.
+- `IncludeUserFromClaims` (`bool?`, default `null`): overrides whether `HttpContext.User` claims (and IP when `SendDefaultPii` is enabled) are attached; follows `CronitorOptions.SendDefaultPii` when `null`.
 
 ## Configuring Monitors
 

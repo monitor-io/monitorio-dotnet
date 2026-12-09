@@ -11,9 +11,9 @@ public sealed class CronitorAspNetCoreOptions
     public const int MaxRequestBodyBytes = 8 * 1024;
 
     /// <summary>
-    /// Whether to buffer and attach <c>application/json</c> and form request bodies (up to 8 KB) to
-    /// captured error events. Credential-like keys are replaced with <c>[Filtered]</c>. Defaults to
-    /// <c>false</c>.
+    /// Whether to buffer and attach <c>application/json</c> and form request bodies (when
+    /// <c>Content-Length</c> is known and up to 8 KB) to captured error events. Credential-like keys
+    /// are replaced with <c>[Filtered]</c>. Defaults to <c>false</c>.
     /// </summary>
     public bool CaptureRequestBody { get; set; }
 
@@ -33,8 +33,8 @@ public sealed class CronitorAspNetCoreOptions
 
     /// <summary>
     /// Whether to populate <see cref="CronitorScope.User"/> from <see cref="HttpContext.User"/>
-    /// claims and the connection remote IP address. When <c>null</c> (the default), follows
-    /// <see cref="CronitorOptions.SendDefaultPii"/>.
+    /// claims (and the connection remote IP address when <see cref="CronitorOptions.SendDefaultPii"/>
+    /// is enabled). When <c>null</c> (the default), follows <see cref="CronitorOptions.SendDefaultPii"/>.
     /// </summary>
     public bool? IncludeUserFromClaims { get; set; }
 

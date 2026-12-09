@@ -38,7 +38,7 @@ internal sealed class CronitorMiddleware
             return;
         }
 
-        if (ShouldSkipRequest(context))
+        if (ShouldSkipRequest(context, _options))
         {
             try
             {
@@ -91,12 +91,12 @@ internal sealed class CronitorMiddleware
                 var exceptionFeature = context.Features.Get<IExceptionHandlerFeature>();
                 if (exceptionFeature?.Error is { } featureError)
                 {
-                    TryCaptureUnhandled(featureError, context);
+                    TryCaptureUnhandled(featureError, context, _client, _options);
                 }
             }
             catch (Exception ex)
             {
-                TryCaptureUnhandled(ex, context);
+                TryCaptureUnhandled(ex, context, _client, _options);
                 throw;
             }
         }
@@ -107,9 +107,9 @@ internal sealed class CronitorMiddleware
         }
     }
 
-    private bool ShouldSkipRequest(HttpContext context)
+    internal static bool ShouldSkipRequest(HttpContext context, CronitorAspNetCoreOptions options)
     {
-        var filter = _options.FilterRequest;
+        var filter = options.FilterRequest;
         if (filter is null)
         {
             return false;
@@ -125,9 +125,9 @@ internal sealed class CronitorMiddleware
         }
     }
 
-    private bool ShouldIgnoreException(Exception exception, HttpContext context)
+    private static bool ShouldIgnoreException(Exception exception, HttpContext context, CronitorAspNetCoreOptions options)
     {
-        var filters = _options.ExceptionFilters;
+        var filters = options.ExceptionFilters;
         if (filters is null || filters.Count == 0)
         {
             return false;
@@ -156,17 +156,21 @@ internal sealed class CronitorMiddleware
         return false;
     }
 
-    private void TryCaptureUnhandled(Exception exception, HttpContext context)
+    internal static void TryCaptureUnhandled(
+        Exception exception,
+        HttpContext context,
+        CronitorClient client,
+        CronitorAspNetCoreOptions options)
     {
         try
         {
-            if (ShouldIgnoreException(exception, context))
+            if (ShouldIgnoreException(exception, context, options))
             {
-                _client!.SuppressException(exception);
+                client.SuppressException(exception);
                 return;
             }
 
-            _client!.SendException(
+            client.SendException(
                 exception,
                 new CaptureOptions { Level = CaptureLevel.Error },
                 monitor: null,
@@ -229,7 +233,7 @@ internal sealed class CronitorMiddleware
         var includeUser = _options.IncludeUserFromClaims ?? sendDefaultPii;
         if (includeUser && scope.User is null)
         {
-            var user = BuildUser(context);
+            var user = BuildUser(context, sendDefaultPii);
             if (user is not null)
             {
                 scope.User = user;
@@ -307,7 +311,7 @@ internal sealed class CronitorMiddleware
         return $"{state.Method} {fallbackPath}";
     }
 
-    private static CronitorUser? BuildUser(HttpContext context)
+    private static CronitorUser? BuildUser(HttpContext context, bool sendDefaultPii)
     {
         string? id = null;
         string? username = null;
@@ -321,7 +325,7 @@ internal sealed class CronitorMiddleware
             email = FindClaimValue(principal, ClaimTypes.Email) ?? FindClaimValue(principal, "email");
         }
 
-        var ipAddress = context.Connection.RemoteIpAddress?.ToString();
+        var ipAddress = sendDefaultPii ? context.Connection.RemoteIpAddress?.ToString() : null;
         if (string.IsNullOrEmpty(id)
             && string.IsNullOrEmpty(username)
             && string.IsNullOrEmpty(email)
@@ -354,7 +358,9 @@ internal sealed class CronitorMiddleware
         }
 
         var contentLength = context.Request.ContentLength;
-        if (contentLength == 0 || contentLength > CronitorAspNetCoreOptions.MaxRequestBodyBytes)
+        if (!contentLength.HasValue
+            || contentLength.Value <= 0
+            || contentLength.Value > CronitorAspNetCoreOptions.MaxRequestBodyBytes)
         {
             return null;
         }

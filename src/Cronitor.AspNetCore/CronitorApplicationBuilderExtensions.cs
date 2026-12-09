@@ -12,9 +12,10 @@ public static class CronitorApplicationBuilderExtensions
     private const string MiddlewareRegisteredKey = "Cronitor.AspNetCore.MiddlewareRegistered";
 
     /// <summary>
-    /// Adds the Cronitor ASP.NET Core middleware to the request pipeline. Calling this method more
-    /// than once (or together with <c>AddCronitorAspNetCore</c> / <c>UseCronitor</c>) does not
-    /// register the middleware twice.
+    /// Adds the Cronitor ASP.NET Core middleware to the request pipeline. Repeated calls on the
+    /// same <see cref="IApplicationBuilder"/> are ignored, and calling this alongside
+    /// <c>AddCronitorAspNetCore</c> / <c>UseCronitor</c> is deduplicated per request so scope,
+    /// breadcrumbs, and exception capture run once.
     /// </summary>
     public static IApplicationBuilder UseCronitor(this IApplicationBuilder app)
     {

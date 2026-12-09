@@ -1,6 +1,7 @@
 using System;
 using Cronitor;
 using Cronitor.AspNetCore;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -14,6 +15,10 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
 {
     private const string ExceptionHandlerMiddlewareCategory =
         "Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware";
+    private const string DeveloperExceptionPageMiddlewareCategory =
+        "Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware";
+    private const string HostingDiagnosticsCategory =
+        "Microsoft.AspNetCore.Hosting.Diagnostics";
 
     /// <summary>
     /// Registers Cronitor ASP.NET Core integration, including an <see cref="IStartupFilter"/> that
@@ -39,9 +44,10 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             services.Configure(configure);
         }
 
-        // Prevent ExceptionHandlerMiddleware's Error log from claiming the exception before CronitorMiddleware captures IExceptionHandlerFeature with handled=false.
         services.TryAddEnumerable(
-            ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, CronitorExceptionHandlerLogFilterSetup>());
+            ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, CronitorAspNetCoreLogFilterSetup>());
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IDeveloperPageExceptionFilter, CronitorDeveloperPageExceptionFilter>());
 
         services.TryAddEnumerable(ServiceDescriptor.Transient<IStartupFilter, CronitorStartupFilter>());
         return services;
@@ -76,9 +82,13 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         }
     }
 
-    private sealed class CronitorExceptionHandlerLogFilterSetup : IConfigureOptions<LoggerFilterOptions>
+    private sealed class CronitorAspNetCoreLogFilterSetup : IConfigureOptions<LoggerFilterOptions>
     {
-        public void Configure(LoggerFilterOptions options) =>
+        public void Configure(LoggerFilterOptions options)
+        {
             options.AddFilter<CronitorLoggerProvider>(ExceptionHandlerMiddlewareCategory, LogLevel.None);
+            options.AddFilter<CronitorLoggerProvider>(DeveloperExceptionPageMiddlewareCategory, LogLevel.None);
+            options.AddFilter<CronitorLoggerProvider>(HostingDiagnosticsCategory, LogLevel.None);
+        }
     }
 }
