@@ -129,8 +129,11 @@ public sealed class CronitorOptions
     public IList<string> InAppExclude { get; set; } = new List<string>();
 
     /// <summary>
-    /// Whether integrations may attach potentially personally identifiable information such as
-    /// user details, IP addresses, request headers and cookies. Defaults to <c>false</c>.
+    /// Whether framework integrations may attach potentially personally identifiable information
+    /// on their own, such as user details, IP addresses, request headers and cookies. Defaults to
+    /// <c>false</c>. Nothing in this package reads it: the package never adds a user or an IP
+    /// address by itself, it sends the user and request you set on a scope as given whatever
+    /// this value is, and it always sends the machine name as <c>server_name</c>.
     /// </summary>
     public bool SendDefaultPii { get; set; }
 
