@@ -16,6 +16,8 @@ internal static class RequestDataFilter
 
     private static readonly char[] QuerySeparators = { '&', ';' };
 
+    private static readonly char[] UrlHeaderPrefixStopChars = { '&', ';', '=', ' ' };
+
     private static readonly HashSet<string> AllowedHeadersWithoutPii = new(StringComparer.OrdinalIgnoreCase)
     {
         "Host",
@@ -164,6 +166,16 @@ internal static class RequestDataFilter
         "invite",
         "device",
         "user",
+        "backup",
+        "invitation",
+        "confirm",
+        "verify",
+        "access",
+        "login",
+        "onetime",
+        "magic",
+        "signin",
+        "phone",
     };
 
     private static readonly string[] SensitiveCookieSubstrings =
@@ -270,7 +282,7 @@ internal static class RequestDataFilter
             {
                 result[name] = FilterUrlHeaderValues(header.Value);
             }
-            else if (string.Equals(name, "baggage", StringComparison.OrdinalIgnoreCase))
+            else if (IsBaggageHeaderName(name))
             {
                 result[name] = FilterBaggageHeaderValues(header.Value);
             }
@@ -396,6 +408,10 @@ internal static class RequestDataFilter
     public static bool IsUrlValuedHeaderName(string name) =>
         !string.IsNullOrEmpty(name) && UrlValuedHeaders.Contains(name);
 
+    private static bool IsBaggageHeaderName(string name) =>
+        string.Equals(name, "baggage", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "Correlation-Context", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsSensitiveHeaderName(string name)
     {
         if (string.IsNullOrEmpty(name))
@@ -477,7 +493,7 @@ internal static class RequestDataFilter
 
             var nextComma = value.IndexOf(',', nextStart);
             var candidateEnd = nextComma >= 0 ? nextComma : value.Length;
-            if (StartsUrlHeaderEntry(value, nextStart, candidateEnd))
+            if (StartsUrlHeaderEntryWithQuery(value, nextStart, candidateEnd))
             {
                 sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart)));
                 sb.Append(value, comma, nextStart - comma);
@@ -579,21 +595,27 @@ internal static class RequestDataFilter
         }
     }
 
-    private static bool StartsUrlHeaderEntry(string value, int start, int end)
+    private static bool StartsUrlHeaderEntryWithQuery(string value, int start, int end)
     {
         if (start >= end)
         {
             return false;
         }
 
-        if (value[start] == '/')
+        var queryIndex = value.IndexOf('?', start, end - start);
+        if (queryIndex <= start)
         {
-            return true;
+            return false;
         }
 
-        var length = end - start;
-        return value.IndexOf("://", start, length, StringComparison.Ordinal) >= 0
-            || value.IndexOf('?', start, length) >= 0;
+        var prefixLength = queryIndex - start;
+        if (value.IndexOfAny(UrlHeaderPrefixStopChars, start, prefixLength) >= 0)
+        {
+            return false;
+        }
+
+        return value[start] == '/'
+            || value.IndexOf("://", start, prefixLength, StringComparison.Ordinal) >= 0;
     }
 
     internal static string FilterUrlQuery(string value)
@@ -908,6 +930,7 @@ internal static class RequestDataFilter
         bool checkSensitiveCodePrefix = false)
     {
         var start = -1;
+        string? beforePreviousSegment = null;
         string? previousSegment = null;
         string? lastSegment = null;
 
@@ -927,6 +950,7 @@ internal static class RequestDataFilter
                         return true;
                     }
 
+                    beforePreviousSegment = previousSegment;
                     previousSegment = lastSegment;
                     lastSegment = segment;
                     start = -1;
@@ -952,16 +976,23 @@ internal static class RequestDataFilter
                     return true;
                 }
 
+                beforePreviousSegment = previousSegment;
                 previousSegment = lastSegment;
                 lastSegment = segment;
                 start = i;
             }
         }
 
-        return checkSensitiveCodePrefix
-            && previousSegment is not null
-            && string.Equals(lastSegment, "code", StringComparison.OrdinalIgnoreCase)
-            && SensitiveCodePrefixes.Contains(previousSegment);
+        if (!checkSensitiveCodePrefix
+            || previousSegment is null
+            || !string.Equals(lastSegment, "code", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return SensitiveCodePrefixes.Contains(previousSegment)
+            || (beforePreviousSegment is not null
+                && SensitiveCodePrefixes.Contains(beforePreviousSegment + previousSegment));
     }
 
     internal static string? FormatPort(HttpContext context)

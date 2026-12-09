@@ -690,6 +690,7 @@ public class AspNetCoreMiddlewareTests
             req.Headers.TryAddWithoutValidation("X-Correlation-ID", "corr-1");
             req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "navigate");
             req.Headers.TryAddWithoutValidation("baggage", "userId=alice%40example.com,session_token=bag-secret,env=prod");
+            req.Headers.TryAddWithoutValidation("Correlation-Context", "userId=alice%40example.com,session_token=cc-secret,api_key=cc-key,env=prod");
             req.Headers.TryAddWithoutValidation("tracestate", "congo=t61rcWkgMzE,acme=userEmail:alice@example.com");
             req.Headers.TryAddWithoutValidation("X-Original-URL", "/reset?token=orig-1;session=orig-2&page=2");
             req.Headers.TryAddWithoutValidation("X-Original-URL", "/other?token=orig-3&ok=1");
@@ -755,7 +756,7 @@ public class AspNetCoreMiddlewareTests
                          "X-authentik-email", "X-Pomerium-Claim-Email",
                          "X-Original-URL", "X-Rewrite-URL", "X-Waws-Unencoded-Url",
                          "X-Envoy-Original-Path", "X-Original-URI", "X-Forwarded-Uri",
-                         "baggage", "tracestate",
+                         "baggage", "Correlation-Context", "tracestate",
                      }.Concat(credentialHeaders))
             {
                 Assert.False(headers.TryGetProperty(dropped, out _), $"Expected {dropped} to be omitted");
@@ -834,6 +835,9 @@ public class AspNetCoreMiddlewareTests
             Assert.Equal(
                 "userId=alice%40example.com,session_token=[Filtered],env=prod",
                 headers.GetProperty("baggage").GetString());
+            Assert.Equal(
+                "userId=alice%40example.com,session_token=[Filtered],api_key=[Filtered],env=prod",
+                headers.GetProperty("Correlation-Context").GetString());
             Assert.Equal(
                 "congo=t61rcWkgMzE,acme=userEmail:alice@example.com",
                 headers.GetProperty("tracestate").GetString());
@@ -1402,6 +1406,22 @@ public class AspNetCoreMiddlewareTests
             ("twofactor_code", true),
             ("activation_code", true),
             ("invite_code", true),
+            ("invitation_code", true),
+            ("backup_code", true),
+            ("backupCode", true),
+            ("Input.BackupCode", true),
+            ("confirm_code", true),
+            ("verify_code", true),
+            ("VerifyCode", true),
+            ("access_code", true),
+            ("login_code", true),
+            ("onetime_code", true),
+            ("one_time_code", true),
+            ("OneTimeCode", true),
+            ("magic_code", true),
+            ("signin_code", true),
+            ("sign_in_code", true),
+            ("phone_code", true),
             ("Input.VerificationCode", true),
             ("country_code", false),
             ("zipcode", false),
@@ -1410,6 +1430,9 @@ public class AspNetCoreMiddlewareTests
             ("currency_code", false),
             ("status_code", false),
             ("promo_code", false),
+            ("error_code", false),
+            ("language_code", false),
+            ("product_code", false),
             ("Input.CountryCode", false),
             ("hotpink", false),
         };
@@ -1443,6 +1466,114 @@ public class AspNetCoreMiddlewareTests
             var expected = shouldFilter ? "[Filtered]" : $"val{i}";
             Assert.Contains($"{key}={expected}", qs);
             Assert.Equal(expected, data.GetProperty(key).GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UrlHeaderValuesPreserveCommasInQueryAndFilterMultiValuedHeaders(bool sendDefaultPii)
+    {
+        var cases = new (string Header, string[] Values, bool AllowedWithoutPii, string Expected)[]
+        {
+            (
+                "Referer",
+                new[] { "https://app.example/search?tags=a,b&token=CTRL0SECRET" },
+                true,
+                "https://app.example/search?tags=a,b&token=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/files?paths=/docs,/img&token=COMMA1SECRET" },
+                true,
+                "https://app.example/files?paths=/docs,/img&token=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/files?paths=/docs, /img&access_token=COMMA2SECRET" },
+                true,
+                "https://app.example/files?paths=/docs, /img&access_token=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/cb?allowed=https://a.example,https://b.example&client_secret=COMMA3SECRET" },
+                true,
+                "https://app.example/cb?allowed=https://a.example,https://b.example&client_secret=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/#/reset?dirs=/a,/b&code=COMMA4SECRET" },
+                true,
+                "https://app.example/#/reset?dirs=/a,/b&code=[Filtered]"
+            ),
+            (
+                "Origin",
+                new[] { "https://app.example/?x=/a,/b&session=COMMA5SECRET" },
+                true,
+                "https://app.example/?x=/a,/b&session=[Filtered]"
+            ),
+            (
+                "X-Original-URL",
+                new[] { "/export?cols=/name,/email&api_key=COMMA6SECRET" },
+                false,
+                "/export?cols=/name,/email&api_key=[Filtered]"
+            ),
+            (
+                "X-Forwarded-Uri",
+                new[] { "/Identity/Account/ResetPassword?return=/a,/b&code=COMMA7SECRET" },
+                false,
+                "/Identity/Account/ResetPassword?return=/a,/b&code=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[]
+                {
+                    "https://app.example/files?paths=/docs,/img&token=MULTI1SECRET",
+                    "https://app.example/next?token=MULTI2SECRET&ok=1",
+                },
+                true,
+                "https://app.example/files?paths=/docs,/img&token=[Filtered], https://app.example/next?token=[Filtered]&ok=1"
+            ),
+            (
+                "X-Original-URL",
+                new[]
+                {
+                    "/export?cols=/name,/email&api_key=MULTI3SECRET",
+                    "/other?token=MULTI4SECRET&ok=1",
+                },
+                false,
+                "/export?cols=/name,/email&api_key=[Filtered], /other?token=[Filtered]&ok=1"
+            ),
+        };
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureCore: o => o.SendDefaultPii = sendDefaultPii,
+            configureApp: web => web.MapGet("/boom", () => { throw new InvalidOperationException("boom"); }));
+
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var (header, values, allowedWithoutPii, expected) = cases[i];
+            using var req = new HttpRequestMessage(HttpMethod.Get, "/boom");
+            foreach (var value in values)
+            {
+                req.Headers.TryAddWithoutValidation(header, value);
+            }
+
+            using var resp = await app.Http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+
+            var envelopes = await WaitForEnvelopesAsync(app.Harness, i + 1);
+            var headers = envelopes[i].Event.GetProperty("request").GetProperty("headers");
+            if (!sendDefaultPii && !allowedWithoutPii)
+            {
+                Assert.False(headers.TryGetProperty(header, out _), $"Expected {header} to be omitted when SendDefaultPii is false");
+            }
+            else
+            {
+                Assert.Equal(expected, headers.GetProperty(header).GetString());
+            }
+
+            Assert.DoesNotContain("SECRET", headers.GetRawText(), StringComparison.Ordinal);
         }
     }
 
