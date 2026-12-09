@@ -88,6 +88,7 @@ public static class CronitorServiceCollectionExtensions
         // Resolve ILoggerFactory lazily so building ILoggerFactory -> CronitorLoggerProvider -> CronitorClient has no cycle.
         var client = new CronitorClient(options, logger: new LazyClientLogger(services));
         client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
+        client.TrySetLogCategoryRules(services.GetService<CronitorLogCategoryRules>());
         return client;
     }
 

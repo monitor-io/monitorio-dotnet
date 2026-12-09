@@ -34,6 +34,7 @@ internal sealed class CronitorMiddleware
     {
         _next = next ?? throw new ArgumentNullException(nameof(next));
         _client = services.GetService<CronitorClient>();
+        _client?.TrySetLogCategoryRules(services.GetService<CronitorLogCategoryRules>());
         _options = services.GetService<IOptions<CronitorAspNetCoreOptions>>()?.Value ?? new CronitorAspNetCoreOptions();
     }
 

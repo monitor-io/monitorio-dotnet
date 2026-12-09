@@ -1,9 +1,19 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Cronitor.Serilog;
 using Cronitor.Tests;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Serilog;
 using Serilog.Events;
 using Serilog.UserExtensions;
+using ILogger = Serilog.ILogger;
 
 namespace Cronitor.Serilog.Tests;
 
@@ -410,6 +420,143 @@ public class SerilogSinkTests
             && f.GetProperty("in_app").GetBoolean());
     }
 
+    [Fact]
+    public async Task UseCronitorAppliesAspNetCoreCategoryRulesInSerilogSink()
+    {
+        foreach (var environmentName in new[] { "Production", "Development" })
+        {
+            using var ingest = new LoopbackIngestServer();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                EnvironmentName = environmentName,
+            });
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.UseCronitor(
+                o =>
+                {
+                    o.IngestKey = CaptureHarness.IngestKey;
+                    o.IngestUrl = ingest.Url;
+                    o.CaptureUnhandledExceptions = false;
+                },
+                a =>
+                {
+                    a.FilterRequest = ctx => ctx.Request.Path.StartsWithSegments("/health");
+                    a.AddExceptionFilter<NotSupportedException>();
+                });
+
+            builder.Logging.ClearProviders();
+            builder.Logging.SetMinimumLevel(LogLevel.Information);
+            builder.Services.AddSingleton<ILoggerProvider>(sp =>
+                new SerilogBridgeLoggerProvider(sp.GetRequiredService<CronitorClient>()));
+
+            await using var app = builder.Build();
+            if (environmentName == "Production")
+            {
+                app.UseExceptionHandler(b => b.Run(ctx =>
+                {
+                    ctx.Response.StatusCode = 500;
+                    return Task.CompletedTask;
+                }));
+            }
+
+            app.MapGet("/ok", () => "ok");
+            app.MapGet("/health/throw", () => { throw new TimeoutException("filtered request boom"); });
+            app.MapGet("/ignored", () => { throw new NotSupportedException("ignored exception boom"); });
+            app.MapGet("/throw", () => { throw new InvalidOperationException($"{environmentName} boom"); });
+
+            await app.StartAsync();
+
+            var address = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+            var client = app.Services.GetRequiredService<CronitorClient>();
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
+
+            using (var ok = await http.GetAsync("/ok?api_token=SECRET-OTHER-USER"))
+            {
+                Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+            }
+
+            using (var skipped = await http.GetAsync("/health/throw"))
+            {
+                Assert.Equal(HttpStatusCode.InternalServerError, skipped.StatusCode);
+            }
+
+            using (var ignored = await http.GetAsync("/ignored"))
+            {
+                Assert.Equal(HttpStatusCode.InternalServerError, ignored.StatusCode);
+            }
+
+            Assert.True(client.Flush(TimeSpan.FromSeconds(5)));
+            Assert.Empty(ingest.Envelopes);
+
+            using (var boom = await http.GetAsync("/throw"))
+            {
+                Assert.Equal(HttpStatusCode.InternalServerError, boom.StatusCode);
+            }
+
+            Assert.True(client.Flush(TimeSpan.FromSeconds(5)));
+            await app.StopAsync();
+
+            var envelope = Assert.Single(ingest.Envelopes);
+            var ev = envelope.Event;
+            Assert.True(ev.TryGetProperty("request", out _));
+            Assert.DoesNotContain("SECRET-OTHER-USER", ev.GetRawText(), StringComparison.Ordinal);
+
+            var ex = Assert.Single(envelope.Exceptions.EnumerateArray());
+            Assert.Equal("AspNetCore.UnhandledException", ex.GetProperty("mechanism").GetProperty("type").GetString());
+            Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+
+            if (ev.TryGetProperty("breadcrumbs", out var breadcrumbs))
+            {
+                var crumbs = breadcrumbs.GetProperty("values").EnumerateArray().ToList();
+                Assert.DoesNotContain(crumbs, c =>
+                    c.TryGetProperty("category", out var cat)
+                    && string.Equals(cat.GetString(), "Microsoft.AspNetCore.Hosting.Diagnostics", StringComparison.Ordinal));
+            }
+        }
+    }
+
+    [Fact]
+    public void PlainSinkWithoutCategoryRulesCapturesMiddlewareCategoriesUnchanged()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration()
+            .MinimumLevel.Verbose()
+            .WriteTo.Cronitor(harness.Client)
+            .CreateLogger();
+
+        logger.ForContext("SourceContext", "Microsoft.AspNetCore.Hosting.Diagnostics")
+            .Information("Request starting GET /ok");
+
+        logger.ForContext("SourceContext", "Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware")
+            .Error(new InvalidOperationException("plain handler"), "An unhandled exception has occurred");
+
+        logger.ForContext("SourceContext", "Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware")
+            .ForContext("EventId", new { Id = 1, Name = "UnhandledException" }, destructureObjects: true)
+            .Error(new InvalidOperationException("plain dev"), "Unhandled exception");
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+
+        var first = envelopes[0];
+        Assert.Equal("Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware", first.Event.GetProperty("logger").GetString());
+        var firstEx = Assert.Single(first.Exceptions.EnumerateArray());
+        Assert.Equal("Serilog", firstEx.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.True(firstEx.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+
+        var firstCrumbs = first.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Contains(firstCrumbs, c =>
+            c.GetProperty("category").GetString() == "Microsoft.AspNetCore.Hosting.Diagnostics"
+            && c.GetProperty("message").GetString() == "Request starting GET /ok");
+
+        var second = envelopes[1];
+        Assert.Equal("Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware", second.Event.GetProperty("logger").GetString());
+        var secondEx = Assert.Single(second.Exceptions.EnumerateArray());
+        Assert.Equal("Serilog", secondEx.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.True(secondEx.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+    }
+
     private sealed class Credentials
     {
         public string User { get; set; } = "ada";
@@ -417,5 +564,130 @@ public class SerilogSinkTests
         public string Password { get; set; } = "hunter2-secret";
 
         public override string ToString() => $"Credentials({User})";
+    }
+
+    private sealed class SerilogBridgeLoggerProvider : ILoggerProvider
+    {
+        private readonly global::Serilog.Core.Logger _logger;
+
+        public SerilogBridgeLoggerProvider(CronitorClient client)
+        {
+            _logger = new LoggerConfiguration()
+                .MinimumLevel.Verbose()
+                .WriteTo.Cronitor(client)
+                .CreateLogger();
+        }
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) =>
+            new BridgeLogger(_logger.ForContext("SourceContext", categoryName));
+
+        public void Dispose() => _logger.Dispose();
+
+        private sealed class BridgeLogger : Microsoft.Extensions.Logging.ILogger
+        {
+            private readonly ILogger _logger;
+
+            public BridgeLogger(ILogger logger) => _logger = logger;
+
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => logLevel != LogLevel.None;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (logLevel == LogLevel.None)
+                {
+                    return;
+                }
+
+                var target = _logger;
+                if (eventId.Id != 0 || !string.IsNullOrEmpty(eventId.Name))
+                {
+                    target = target.ForContext("EventId", new { eventId.Id, eventId.Name }, destructureObjects: true);
+                }
+
+                var level = logLevel switch
+                {
+                    LogLevel.Trace => LogEventLevel.Verbose,
+                    LogLevel.Debug => LogEventLevel.Debug,
+                    LogLevel.Information => LogEventLevel.Information,
+                    LogLevel.Warning => LogEventLevel.Warning,
+                    LogLevel.Error => LogEventLevel.Error,
+                    LogLevel.Critical => LogEventLevel.Fatal,
+                    _ => LogEventLevel.Information,
+                };
+
+                var message = formatter(state, exception);
+                target.Write(level, exception, "{Message:l}", message);
+            }
+        }
+    }
+
+    private sealed class LoopbackIngestServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly Task _loop;
+        private readonly ConcurrentQueue<byte[]> _bodies = new();
+
+        public LoopbackIngestServer()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            Url = $"http://127.0.0.1:{port}";
+            _listener.Prefixes.Add(Url + "/");
+            _listener.Start();
+            _loop = Task.Run(ServeAsync);
+        }
+
+        public string Url { get; }
+
+        public List<SentEnvelope> Envelopes =>
+            _bodies.Select(body => SentEnvelope.Parse(
+                new RecordedRequest(new HttpRequestMessage(HttpMethod.Post, Url + "/e"), null) { Bytes = body },
+                body)).ToList();
+
+        public void Dispose()
+        {
+            _listener.Stop();
+            _listener.Close();
+            try
+            {
+                _loop.Wait(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private async Task ServeAsync()
+        {
+            while (_listener.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = await _listener.GetContextAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    break;
+                }
+
+                using var ms = new MemoryStream();
+                await context.Request.InputStream.CopyToAsync(ms).ConfigureAwait(false);
+                _bodies.Enqueue(ms.ToArray());
+
+                context.Response.StatusCode = 200;
+                context.Response.Close();
+            }
+        }
     }
 }

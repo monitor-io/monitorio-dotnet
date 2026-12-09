@@ -8,10 +8,14 @@ internal sealed class CronitorHostedService : IHostedService
 {
     private readonly CronitorClient _client;
 
-    public CronitorHostedService(CronitorClient client, IHostEnvironment? hostEnvironment = null)
+    public CronitorHostedService(
+        CronitorClient client,
+        IHostEnvironment? hostEnvironment = null,
+        CronitorLogCategoryRules? categoryRules = null)
     {
         _client = client;
         _client.TrySetHostEnvironment(hostEnvironment?.EnvironmentName);
+        _client.TrySetLogCategoryRules(categoryRules);
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;

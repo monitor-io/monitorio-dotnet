@@ -20,10 +20,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
     private readonly CronitorClient _client;
     private readonly CronitorLoggingOptions _options;
-    private readonly string[] _ignoredCategories;
-    private readonly string[] _ignoredBreadcrumbCategories;
-    private readonly CronitorLogCategoryEventFilter[] _categoryEventFilters;
-    private readonly CronitorLogCategoryInterceptor[] _categoryInterceptors;
+    private readonly CronitorLogCategoryRules _categoryRules;
     private readonly ConcurrentDictionary<string, ILogger> _loggers = new(StringComparer.Ordinal);
     private readonly LoggerExternalScopeProvider _fallbackScopeProvider = new();
 
@@ -32,13 +29,18 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
     /// <summary>Creates a provider forwarding log entries to <paramref name="client"/>.</summary>
     public CronitorLoggerProvider(CronitorClient client, CronitorLoggingOptions? options = null)
+        : this(client, options, categoryRules: null)
+    {
+    }
+
+    internal CronitorLoggerProvider(
+        CronitorClient client,
+        CronitorLoggingOptions? options,
+        CronitorLogCategoryRules? categoryRules)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _options = options ?? new CronitorLoggingOptions();
-        _ignoredCategories = CopyCategories(_options.IgnoredCategories);
-        _ignoredBreadcrumbCategories = CopyCategories(_options.IgnoredBreadcrumbCategories);
-        _categoryEventFilters = CopyEventFilters(_options.CategoryEventFilters);
-        _categoryInterceptors = CopyInterceptors(_options.CategoryInterceptors);
+        _categoryRules = categoryRules ?? new CronitorLogCategoryRules(_options);
     }
 
     internal CronitorClient Client => _client;
@@ -52,7 +54,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     /// <inheritdoc />
     public ILogger CreateLogger(string categoryName)
     {
-        if (IsIgnoredCategory(categoryName))
+        if (_categoryRules.IsIgnoredCategory(categoryName))
         {
             return NullLogger.Instance;
         }
@@ -62,9 +64,9 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             name => new CronitorLogger(
                 this,
                 name,
-                IsBreadcrumbIgnoredCategory(name),
-                FindCategoryEventFilter(name),
-                FindCategoryInterceptor(name)));
+                _categoryRules.IsBreadcrumbIgnoredCategory(name),
+                _categoryRules.FindCategoryEventFilter(name),
+                _categoryRules.FindCategoryInterceptor(name)));
     }
 
     /// <inheritdoc />
@@ -78,137 +80,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         _loggers.Clear();
     }
 
-    private static string[] CopyCategories(IReadOnlyList<string>? categories)
-    {
-        if (categories is null || categories.Count == 0)
-        {
-            return Array.Empty<string>();
-        }
-
-        var copy = new string[categories.Count];
-        for (var i = 0; i < categories.Count; i++)
-        {
-            copy[i] = categories[i];
-        }
-
-        return copy;
-    }
-
-    private static CronitorLogCategoryEventFilter[] CopyEventFilters(
-        IReadOnlyList<CronitorLogCategoryEventFilter>? filters)
-    {
-        if (filters is null || filters.Count == 0)
-        {
-            return Array.Empty<CronitorLogCategoryEventFilter>();
-        }
-
-        var copy = new CronitorLogCategoryEventFilter[filters.Count];
-        for (var i = 0; i < filters.Count; i++)
-        {
-            copy[i] = filters[i];
-        }
-
-        return copy;
-    }
-
-    private static CronitorLogCategoryInterceptor[] CopyInterceptors(
-        IReadOnlyList<CronitorLogCategoryInterceptor>? interceptors)
-    {
-        if (interceptors is null || interceptors.Count == 0)
-        {
-            return Array.Empty<CronitorLogCategoryInterceptor>();
-        }
-
-        var copy = new CronitorLogCategoryInterceptor[interceptors.Count];
-        for (var i = 0; i < interceptors.Count; i++)
-        {
-            copy[i] = interceptors[i];
-        }
-
-        return copy;
-    }
-
     internal static bool IsSdkCategory(string? categoryName) =>
-        MatchesCategoryPrefix(categoryName, "Cronitor");
-
-    private bool IsIgnoredCategory(string? categoryName)
-    {
-        if (IsSdkCategory(categoryName))
-        {
-            return true;
-        }
-
-        for (var i = 0; i < _ignoredCategories.Length; i++)
-        {
-            if (MatchesCategoryPrefix(categoryName, _ignoredCategories[i]))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsBreadcrumbIgnoredCategory(string? categoryName)
-    {
-        if (string.IsNullOrEmpty(categoryName) || _ignoredBreadcrumbCategories.Length == 0)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < _ignoredBreadcrumbCategories.Length; i++)
-        {
-            if (MatchesCategoryPrefix(categoryName, _ignoredBreadcrumbCategories[i]))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private Func<LogLevel, Exception?, bool>? FindCategoryEventFilter(string? categoryName)
-    {
-        if (string.IsNullOrEmpty(categoryName) || _categoryEventFilters.Length == 0)
-        {
-            return null;
-        }
-
-        for (var i = 0; i < _categoryEventFilters.Length; i++)
-        {
-            if (MatchesCategoryPrefix(categoryName, _categoryEventFilters[i].CategoryPrefix))
-            {
-                return _categoryEventFilters[i].Predicate;
-            }
-        }
-
-        return null;
-    }
-
-    private Action<CronitorClient, LogLevel, EventId, Exception?>? FindCategoryInterceptor(string? categoryName)
-    {
-        if (string.IsNullOrEmpty(categoryName) || _categoryInterceptors.Length == 0)
-        {
-            return null;
-        }
-
-        for (var i = 0; i < _categoryInterceptors.Length; i++)
-        {
-            if (MatchesCategoryPrefix(categoryName, _categoryInterceptors[i].CategoryPrefix))
-            {
-                return _categoryInterceptors[i].Handler;
-            }
-        }
-
-        return null;
-    }
-
-    private static bool MatchesCategoryPrefix(string? categoryName, string prefix) =>
-        !string.IsNullOrEmpty(categoryName)
-        && (string.Equals(categoryName, prefix, StringComparison.Ordinal)
-            || (categoryName!.Length > prefix.Length
-                && categoryName.StartsWith(prefix, StringComparison.Ordinal)
-                && categoryName[prefix.Length] == '.'));
+        CronitorLogCategoryRules.IsSdkCategory(categoryName);
 
     internal static string? FormatValue(object? value)
     {

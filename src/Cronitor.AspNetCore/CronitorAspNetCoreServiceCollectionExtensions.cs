@@ -49,6 +49,7 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             services.Configure(configure);
         }
 
+        CronitorLoggingBuilderExtensions.AddIgnoredCategory(services, ExceptionHandlerMiddlewareCategory);
         CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostingDiagnosticsCategory);
         CronitorLoggingBuilderExtensions.AddCategoryEventFilter(
             services,

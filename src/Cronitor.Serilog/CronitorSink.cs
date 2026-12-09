@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Microsoft.Extensions.Logging;
 using Serilog.Core;
 using Serilog.Events;
 using Serilog.Parsing;
@@ -16,6 +17,7 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
     internal const string Mechanism = "Serilog";
 
     private const string SourceContextPropertyName = Constants.SourceContextPropertyName;
+    private const string EventIdPropertyName = "EventId";
 
     private readonly CronitorClient _client;
     private readonly LogEventLevel _minimumEventLevel;
@@ -44,9 +46,10 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
             return;
         }
 
+        var rules = _client.LogCategoryRules;
         var captureEvent = logEvent.Level >= _minimumEventLevel;
         var addBreadcrumb = logEvent.Level >= _minimumBreadcrumbLevel;
-        if (!captureEvent && !addBreadcrumb)
+        if (!captureEvent && !addBreadcrumb && (rules is null || !rules.HasCategoryInterceptors))
         {
             return;
         }
@@ -55,9 +58,43 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
         try
         {
             var sourceContext = ExtractSourceContext(logEvent);
-            if (CronitorLoggerProvider.IsSdkCategory(sourceContext))
+            if (CronitorLogCategoryRules.IsSdkCategory(sourceContext))
             {
                 return;
+            }
+
+            if (rules is not null)
+            {
+                if (rules.IsIgnoredCategory(sourceContext))
+                {
+                    return;
+                }
+
+                if (rules.FindCategoryInterceptor(sourceContext) is { } interceptor)
+                {
+                    var logLevel = MapLogLevel(logEvent.Level);
+                    if (logLevel != LogLevel.None)
+                    {
+                        interceptor(_client, logLevel, ExtractEventId(logEvent), logEvent.Exception);
+                    }
+
+                    return;
+                }
+
+                if (captureEvent)
+                {
+                    captureEvent = rules.ShouldCaptureEvent(sourceContext, MapLogLevel(logEvent.Level), logEvent.Exception);
+                }
+
+                if (addBreadcrumb && rules.IsBreadcrumbIgnoredCategory(sourceContext))
+                {
+                    addBreadcrumb = false;
+                }
+
+                if (!captureEvent && !addBreadcrumb)
+                {
+                    return;
+                }
             }
 
             var template = logEvent.MessageTemplate?.Text;
@@ -209,6 +246,125 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
 
         return null;
     }
+
+    private static EventId ExtractEventId(LogEvent logEvent)
+    {
+        var properties = logEvent.Properties;
+        if (properties is null || !properties.TryGetValue(EventIdPropertyName, out var value) || value is null)
+        {
+            return default;
+        }
+
+        if (value is StructureValue structure)
+        {
+            var id = 0;
+            string? name = null;
+            foreach (var prop in structure.Properties)
+            {
+                if (string.Equals(prop.Name, "Id", StringComparison.Ordinal))
+                {
+                    TryReadInt32(prop.Value, out id);
+                }
+                else if (string.Equals(prop.Name, "Name", StringComparison.Ordinal)
+                    && prop.Value is ScalarValue { Value: string propName })
+                {
+                    name = propName;
+                }
+            }
+
+            return new EventId(id, name);
+        }
+
+        if (value is DictionaryValue dictionary)
+        {
+            var id = 0;
+            string? name = null;
+            foreach (var entry in dictionary.Elements)
+            {
+                if (entry.Key?.Value is not string key)
+                {
+                    continue;
+                }
+
+                if (string.Equals(key, "Id", StringComparison.Ordinal))
+                {
+                    TryReadInt32(entry.Value, out id);
+                }
+                else if (string.Equals(key, "Name", StringComparison.Ordinal)
+                    && entry.Value is ScalarValue { Value: string propName })
+                {
+                    name = propName;
+                }
+            }
+
+            return new EventId(id, name);
+        }
+
+        if (value is ScalarValue scalar)
+        {
+            if (scalar.Value is EventId direct)
+            {
+                return direct;
+            }
+
+            if (scalar.Value is string text && !string.IsNullOrEmpty(text))
+            {
+                return new EventId(0, text);
+            }
+
+            if (TryReadInt32(scalar, out var id))
+            {
+                return new EventId(id);
+            }
+        }
+
+        return default;
+    }
+
+    private static bool TryReadInt32(LogEventPropertyValue? value, out int result)
+    {
+        if (value is ScalarValue scalar)
+        {
+            switch (scalar.Value)
+            {
+                case int i:
+                    result = i;
+                    return true;
+                case long l when l >= int.MinValue && l <= int.MaxValue:
+                    result = (int)l;
+                    return true;
+                case short s:
+                    result = s;
+                    return true;
+                case byte b:
+                    result = b;
+                    return true;
+                case sbyte sb:
+                    result = sb;
+                    return true;
+                case ushort us:
+                    result = us;
+                    return true;
+                case uint ui when ui <= int.MaxValue:
+                    result = (int)ui;
+                    return true;
+            }
+        }
+
+        result = 0;
+        return false;
+    }
+
+    private static LogLevel MapLogLevel(LogEventLevel level) => level switch
+    {
+        LogEventLevel.Verbose => LogLevel.Trace,
+        LogEventLevel.Debug => LogLevel.Debug,
+        LogEventLevel.Information => LogLevel.Information,
+        LogEventLevel.Warning => LogLevel.Warning,
+        LogEventLevel.Error => LogLevel.Error,
+        LogEventLevel.Fatal => LogLevel.Critical,
+        _ => LogLevel.None,
+    };
 
     private static string? RenderMessage(LogEvent logEvent)
     {

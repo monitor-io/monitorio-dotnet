@@ -46,6 +46,7 @@ public sealed partial class CronitorClient : IDisposable
     private readonly CronitorScope _rootScope;
     private readonly GlobalHooks? _globalHooks;
     private string? _hostEnvironment;
+    private CronitorLogCategoryRules? _logCategoryRules;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
@@ -95,6 +96,20 @@ public sealed partial class CronitorClient : IDisposable
         if (!string.IsNullOrEmpty(environmentName))
         {
             Interlocked.CompareExchange(ref _hostEnvironment, environmentName, null);
+        }
+    }
+
+    internal CronitorLogCategoryRules? LogCategoryRules
+    {
+        get => Volatile.Read(ref _logCategoryRules);
+        set => Volatile.Write(ref _logCategoryRules, value);
+    }
+
+    internal void TrySetLogCategoryRules(CronitorLogCategoryRules? rules)
+    {
+        if (rules is not null && !rules.IsEmpty)
+        {
+            Interlocked.CompareExchange(ref _logCategoryRules, rules, null);
         }
     }
 

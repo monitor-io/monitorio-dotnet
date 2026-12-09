@@ -65,6 +65,7 @@ public static class CronitorLoggingBuilderExtensions
             services.AddSingleton(new CronitorLoggingOptionsConfigurator(configure));
         }
 
+        services.TryAddSingleton(BuildCategoryRules);
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILoggerProvider, CronitorLoggerProvider>(CreateProvider));
         AddDefaultFilter(services);
@@ -162,6 +163,7 @@ public static class CronitorLoggingBuilderExtensions
             services.AddSingleton(new CronitorLoggingOptionsConfigurator(configure));
         }
 
+        services.TryAddSingleton(BuildCategoryRules);
         RemoveDescriptors(services, IsCronitorProvider);
         services.Add(ServiceDescriptor.Singleton<ILoggerProvider, CronitorLoggerProvider>(CreateProvider));
         AddDefaultFilter(services);
@@ -188,7 +190,14 @@ public static class CronitorLoggingBuilderExtensions
             || descriptor.ImplementationInstance is CronitorLoggerProvider
             || descriptor.ImplementationFactory?.Method.ReturnType == typeof(CronitorLoggerProvider));
 
-    private static CronitorLoggerProvider CreateProvider(IServiceProvider services)
+    internal static CronitorLogCategoryRules BuildCategoryRules(IServiceProvider services)
+    {
+        var options = BuildOptions(services, includeConfigurators: false);
+        var rules = new CronitorLogCategoryRules(options);
+        return rules.IsEmpty ? CronitorLogCategoryRules.Empty : rules;
+    }
+
+    private static CronitorLoggingOptions BuildOptions(IServiceProvider services, bool includeConfigurators)
     {
         var options = new CronitorLoggingOptions();
         foreach (var ignored in services.GetServices<CronitorIgnoredCategory>())
@@ -211,14 +220,29 @@ public static class CronitorLoggingBuilderExtensions
             options.AddCategoryInterceptor(interceptor.CategoryPrefix, interceptor.HandlerFactory(services));
         }
 
-        foreach (var configurator in services.GetServices<CronitorLoggingOptionsConfigurator>())
+        if (includeConfigurators)
         {
-            configurator.Configure(options);
+            foreach (var configurator in services.GetServices<CronitorLoggingOptionsConfigurator>())
+            {
+                configurator.Configure(options);
+            }
         }
 
+        return options;
+    }
+
+    private static CronitorLoggerProvider CreateProvider(IServiceProvider services)
+    {
+        var options = BuildOptions(services, includeConfigurators: true);
+        var rules = new CronitorLogCategoryRules(options);
         var client = services.GetRequiredService<CronitorClient>();
         client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
-        return new CronitorLoggerProvider(client, options);
+        if (!rules.IsEmpty)
+        {
+            client.LogCategoryRules = rules;
+        }
+
+        return new CronitorLoggerProvider(client, options, rules);
     }
 
     private sealed class CronitorIgnoredCategory
