@@ -214,8 +214,7 @@ internal static class StackFrames
             return false;
         }
 
-        return !IsFrameworkAssembly(type.Assembly.GetName().Name)
-            && !IsFrameworkNamespace(type.Namespace);
+        return !IsFrameworkAssembly(type.Assembly.GetName().Name);
     }
 
     private static bool MatchesAny(string fullName, IList<string>? prefixes)
@@ -254,11 +253,6 @@ internal static class StackFrames
             || name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase)
             || name.Equals("Serilog", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Serilog.", StringComparison.OrdinalIgnoreCase));
-
-    private static bool IsFrameworkNamespace(string? typeNamespace) =>
-        !string.IsNullOrEmpty(typeNamespace)
-        && (typeNamespace!.Equals("Serilog", StringComparison.Ordinal)
-            || typeNamespace.StartsWith("Serilog.", StringComparison.Ordinal));
 
     private static void AddSourceContext(Dictionary<string, object?> frame, string? path, int line, Dictionary<string, string[]?> sources)
     {

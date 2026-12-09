@@ -272,25 +272,56 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
 
             if (templateProperties is not null)
             {
-                if (allPositional && templateProperties.Count > 1)
-                {
-                    templateProperties.Sort(static (left, right) =>
-                    {
-                        var comparison = left.Position.CompareTo(right.Position);
-                        return comparison != 0 ? comparison : left.Order.CompareTo(right.Order);
-                    });
-                }
-
                 var paramConverter = new SerilogValueConverter();
-                foreach (var entry in templateProperties)
+                if (allPositional)
                 {
-                    if (properties.TryGetValue(entry.Name, out var propValue))
+                    if (templateProperties.Count > 1)
                     {
-                        paramValues ??= new List<object?>();
-                        paramValues.Add(paramConverter.Convert(propValue));
-                        if (paramValues.Count >= EventBuilder.MaxLogEntryParams)
+                        templateProperties.Sort(static (left, right) =>
+                        {
+                            var comparison = left.Position.CompareTo(right.Position);
+                            return comparison != 0 ? comparison : left.Order.CompareTo(right.Order);
+                        });
+                    }
+
+                    var lastPosition = -1;
+                    foreach (var entry in templateProperties)
+                    {
+                        if (entry.Position >= EventBuilder.MaxLogEntryParams)
                         {
                             break;
+                        }
+
+                        if (entry.Position == lastPosition)
+                        {
+                            continue;
+                        }
+
+                        if (properties.TryGetValue(entry.Name, out var propValue))
+                        {
+                            paramValues ??= new List<object?>();
+                            while (paramValues.Count < entry.Position)
+                            {
+                                paramValues.Add(null);
+                            }
+
+                            paramValues.Add(paramConverter.Convert(propValue));
+                            lastPosition = entry.Position;
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var entry in templateProperties)
+                    {
+                        if (properties.TryGetValue(entry.Name, out var propValue))
+                        {
+                            paramValues ??= new List<object?>();
+                            paramValues.Add(paramConverter.Convert(propValue));
+                            if (paramValues.Count >= EventBuilder.MaxLogEntryParams)
+                            {
+                                break;
+                            }
                         }
                     }
                 }

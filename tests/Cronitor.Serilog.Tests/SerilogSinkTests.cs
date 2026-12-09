@@ -3,6 +3,7 @@ using Cronitor.Serilog;
 using Cronitor.Tests;
 using Serilog;
 using Serilog.Events;
+using Serilog.UserExtensions;
 
 namespace Cronitor.Serilog.Tests;
 
@@ -333,6 +334,79 @@ public class SerilogSinkTests
             f.TryGetProperty("module", out var m)
             && m.GetString() == typeof(SerilogSinkTests).FullName
             && f.GetProperty("function").GetString() == nameof(UnthrownExceptionHasNoInAppFramesFromSinkOrSerilog)
+            && f.GetProperty("in_app").GetBoolean());
+    }
+
+    [Fact]
+    public void PositionalParamsAreIndexAlignedWithNullGapsAndCap()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration()
+            .WriteTo.Cronitor(harness.Client)
+            .CreateLogger();
+
+        logger.Error("{0} {2}", "a", "b", "c");
+        logger.Error("{10} {2} {1}", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k");
+
+        var manyArgs = Enumerable.Range(0, 105)
+            .Select(i => (object)$"v{i}")
+            .ToArray();
+        logger.Error("{100} {2}", manyArgs);
+
+        var events = harness.Envelopes().Select(e => e.Event).ToList();
+        Assert.Equal(3, events.Count);
+
+        var gapped = events[0].GetProperty("logentry").GetProperty("params").EnumerateArray()
+            .Select(p => p.ValueKind == JsonValueKind.Null ? null : p.GetString()).ToArray();
+        Assert.Equal(new string?[] { "a", null, "c" }, gapped);
+
+        var sparse = events[1].GetProperty("logentry").GetProperty("params").EnumerateArray()
+            .Select(p => p.ValueKind == JsonValueKind.Null ? null : p.GetString()).ToArray();
+        Assert.Equal(11, sparse.Length);
+        Assert.Null(sparse[0]);
+        Assert.Equal("b", sparse[1]);
+        Assert.Equal("c", sparse[2]);
+        for (var i = 3; i < 10; i++)
+        {
+            Assert.Null(sparse[i]);
+        }
+
+        Assert.Equal("k", sparse[10]);
+
+        var capped = events[2].GetProperty("logentry").GetProperty("params").EnumerateArray()
+            .Select(p => p.ValueKind == JsonValueKind.Null ? null : p.GetString()).ToArray();
+        Assert.Equal(new string?[] { null, null, "v2" }, capped);
+    }
+
+    [Fact]
+    public void UserTypeInSerilogNamespaceStaysInAppWhileSerilogFramesAreNot()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration()
+            .WriteTo.Cronitor(harness.Client)
+            .CreateLogger();
+
+        UserSerilogHelper.LogUnthrownError(logger);
+
+        var ex = Assert.Single(harness.Envelopes()).Exceptions.EnumerateArray().Single();
+        var frames = ex.GetProperty("stacktrace").GetProperty("frames").EnumerateArray().ToList();
+
+        Assert.Contains(frames, f =>
+            f.TryGetProperty("module", out var m)
+            && m.GetString() == typeof(UserSerilogHelper).FullName
+            && f.GetProperty("function").GetString() == nameof(UserSerilogHelper.LogUnthrownError)
+            && f.GetProperty("in_app").GetBoolean());
+
+        Assert.Contains(frames, f =>
+            f.TryGetProperty("module", out var m)
+            && m.GetString() is { } module
+            && module.StartsWith("Serilog.Core.", StringComparison.Ordinal)
+            && !f.GetProperty("in_app").GetBoolean());
+
+        Assert.DoesNotContain(frames, f =>
+            f.TryGetProperty("module", out var m)
+            && m.GetString() is { } module
+            && module.StartsWith("Serilog.Core.", StringComparison.Ordinal)
             && f.GetProperty("in_app").GetBoolean());
     }
 
