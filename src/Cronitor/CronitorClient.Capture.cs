@@ -150,7 +150,7 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            Logger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name);
+            SafeLog(() => Logger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name));
             return false;
         }
     }
@@ -164,7 +164,7 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            Logger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name);
+            SafeLog(() => Logger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name));
             return false;
         }
     }
@@ -186,6 +186,11 @@ public sealed partial class CronitorClient
 
             var claim = _captured.GetValue(exception, static _ => new CaptureClaim());
             if (Interlocked.Exchange(ref claim.Claimed, 1) != 0)
+            {
+                return null;
+            }
+
+            if (exception is AggregateException aggregate && AllAggregateMembersCaptured(aggregate))
             {
                 return null;
             }
@@ -212,7 +217,7 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            Logger.LogWarning("Cronitor could not capture an exception: {Error}.", ex.GetType().Name);
+            SafeLog(() => Logger.LogWarning("Cronitor could not capture an exception: {Error}.", ex.GetType().Name));
             return null;
         }
     }
@@ -246,7 +251,7 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            Logger.LogWarning("Cronitor could not capture a message: {Error}.", ex.GetType().Name);
+            SafeLog(() => Logger.LogWarning("Cronitor could not capture a message: {Error}.", ex.GetType().Name));
             return null;
         }
     }
@@ -280,7 +285,7 @@ public sealed partial class CronitorClient
         {
             if (Interlocked.Exchange(ref _reportedBeforeSendFailure, 1) == 0)
             {
-                Logger.LogWarning("CronitorOptions.BeforeSend threw {Error}; sending the event unchanged.", ex.GetType().Name);
+                SafeLog(() => Logger.LogWarning("CronitorOptions.BeforeSend threw {Error}; sending the event unchanged.", ex.GetType().Name));
             }
 
             return ev;
@@ -304,9 +309,9 @@ public sealed partial class CronitorClient
         {
             if (Interlocked.Exchange(ref _reportedInvalidSampleRate, 1) == 0)
             {
-                Logger.LogWarning(
+                SafeLog(() => Logger.LogWarning(
                     "CronitorOptions.SampleRate must be between 0.0 and 1.0; ignoring {SampleRate} and sending all events.",
-                    rate);
+                    rate));
             }
 
             return true;
@@ -314,6 +319,70 @@ public sealed partial class CronitorClient
 
         return NextSample() < rate;
     }
+
+    internal static void SafeLog(Action log)
+    {
+        try
+        {
+            log();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private bool AllAggregateMembersCaptured(AggregateException aggregate)
+    {
+        var stack = new Stack<Exception>();
+        var visited = new List<Exception> { aggregate };
+        var members = 0;
+
+        for (var i = aggregate.InnerExceptions.Count - 1; i >= 0; i--)
+        {
+            var inner = aggregate.InnerExceptions[i];
+            if (inner is not null)
+            {
+                stack.Push(inner);
+            }
+        }
+
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (IsCaptured(current))
+            {
+                members++;
+                continue;
+            }
+
+            if (current is AggregateException nested)
+            {
+                if (visited.Exists(seen => ReferenceEquals(seen, nested)))
+                {
+                    continue;
+                }
+
+                visited.Add(nested);
+                for (var i = nested.InnerExceptions.Count - 1; i >= 0; i--)
+                {
+                    var inner = nested.InnerExceptions[i];
+                    if (inner is not null)
+                    {
+                        stack.Push(inner);
+                    }
+                }
+
+                continue;
+            }
+
+            return false;
+        }
+
+        return members > 0;
+    }
+
+    private bool IsCaptured(Exception exception) =>
+        _captured.TryGetValue(exception, out var claim) && Volatile.Read(ref claim.Claimed) != 0;
 
     private static double NextSample()
     {

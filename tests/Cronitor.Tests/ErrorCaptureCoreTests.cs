@@ -662,6 +662,82 @@ public class ErrorCaptureCoreTests
         Assert.Equal("bob", events[1].GetProperty("user").GetProperty("id").GetString());
         Assert.False(events[2].TryGetProperty("user", out _));
     }
+
+    [Fact]
+    public void AggregateException_is_dropped_when_all_flattened_members_were_already_captured()
+    {
+        using var harness = new CaptureHarness();
+        harness.Client.Options.CaptureUnhandledExceptions = true;
+        var hooks = new GlobalHooks(harness.Client);
+
+        var first = new InvalidOperationException("first");
+        var second = new InvalidOperationException("second");
+        var third = new InvalidOperationException("third");
+
+        Assert.NotNull(harness.Client.CaptureException(first));
+        Assert.NotNull(harness.Client.CaptureException(second));
+
+        var allCaptured = new AggregateException(new AggregateException(first), second);
+        hooks.OnUnobservedTaskException(this, new UnobservedTaskExceptionEventArgs(allCaptured));
+        Assert.Null(harness.Client.CaptureException(new AggregateException(first)));
+
+        var partial = new AggregateException(first, third);
+        Assert.NotNull(harness.Client.CaptureException(partial));
+        Assert.Null(harness.Client.CaptureException(partial));
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(3, envelopes.Count);
+        Assert.Equal("System.AggregateException", envelopes[2].Exceptions[envelopes[2].Exceptions.GetArrayLength() - 1].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Capture_and_hooks_never_throw_when_logger_and_BeforeSend_throw()
+    {
+        var http = new FakeHttpMessageHandler();
+        using var noKey = new CronitorClient(
+            new CronitorOptions { IngestKey = null, CaptureUnhandledExceptions = false },
+            http,
+            new ThrowingLogger());
+        Assert.Null(noKey.CaptureException(new InvalidOperationException("no-key")));
+        Assert.Null(noKey.CaptureMessage("no-key"));
+
+        using var client = new CronitorClient(
+            new CronitorOptions
+            {
+                IngestKey = CaptureHarness.IngestKey,
+                CaptureUnhandledExceptions = false,
+                SampleRate = 1.5,
+                BeforeSend = _ => throw new InvalidOperationException("before-send failed"),
+            },
+            http,
+            new ThrowingLogger());
+
+        var eventId = client.CaptureException(new InvalidOperationException("boom"));
+        Assert.NotNull(eventId);
+        Assert.NotNull(client.CaptureMessage("hello"));
+        client.Options.CaptureUnhandledExceptions = true;
+        var hooks = new GlobalHooks(client);
+        hooks.OnUnhandledException(this, new UnhandledExceptionEventArgs(new InvalidOperationException("fatal"), isTerminating: true));
+        Assert.True(client.Flush(TimeSpan.FromSeconds(10)));
+
+        var envelopes = http.Requests
+            .Where(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/e", StringComparison.Ordinal))
+            .Select(SentEnvelope.Parse)
+            .ToList();
+        Assert.Equal(3, envelopes.Count);
+        Assert.Equal(eventId, envelopes[0].Event.GetProperty("event_id").GetString());
+    }
+
+    private sealed class ThrowingLogger : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            throw new IOException("log sink unavailable");
+    }
 }
 
 [Collection("env")]

@@ -95,7 +95,7 @@ internal sealed class IngestTransport : IDisposable
             var dropped = Interlocked.Increment(ref _dropped);
             if (dropped == 1 || dropped % 1000 == 0)
             {
-                _logger.LogWarning("The Cronitor error event queue is full; {Dropped} event(s) dropped so far.", dropped);
+                CronitorClient.SafeLog(() => _logger.LogWarning("The Cronitor error event queue is full; {Dropped} event(s) dropped so far.", dropped));
             }
 
             return false;
@@ -199,7 +199,7 @@ internal sealed class IngestTransport : IDisposable
         {
             if (Interlocked.Exchange(ref _reportedMissingKey, 1) == 0)
             {
-                _logger.LogError("No ingest key detected. Set CronitorOptions.IngestKey to capture exceptions and messages.");
+                CronitorClient.SafeLog(() => _logger.LogError("No ingest key detected. Set CronitorOptions.IngestKey to capture exceptions and messages."));
             }
 
             return null;
@@ -208,8 +208,8 @@ internal sealed class IngestTransport : IDisposable
         var credentials = IngestEndpoint.Credentials(_options.IngestKey, _options.IngestUrl);
         if (credentials is null && Interlocked.Exchange(ref _reportedInvalidKey, 1) == 0)
         {
-            _logger.LogError(
-                "CronitorOptions.IngestKey or CronitorOptions.IngestUrl is not valid. The ingest key is the bare key of an Error App, not a URL or a DSN.");
+            CronitorClient.SafeLog(() => _logger.LogError(
+                "CronitorOptions.IngestKey or CronitorOptions.IngestUrl is not valid. The ingest key is the bare key of an Error App, not a URL or a DSN."));
         }
 
         return credentials;
@@ -303,7 +303,7 @@ internal sealed class IngestTransport : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Cronitor could not send an error event: {Error}.", Describe(ex));
+                CronitorClient.SafeLog(() => _logger.LogWarning("Cronitor could not send an error event: {Error}.", Describe(ex)));
             }
         }
 
@@ -329,7 +329,7 @@ internal sealed class IngestTransport : IDisposable
             if (!_reportedRateLimit)
             {
                 _reportedRateLimit = true;
-                _logger.LogWarning("Cronitor is rate limited for {Seconds:0} more seconds; dropping error events until then.", left.TotalSeconds);
+                CronitorClient.SafeLog(() => _logger.LogWarning("Cronitor is rate limited for {Seconds:0} more seconds; dropping error events until then.", left.TotalSeconds));
             }
 
             return;
@@ -356,8 +356,8 @@ internal sealed class IngestTransport : IDisposable
             var status = (int)response.StatusCode;
             if (_redirectFollowed)
             {
-                _logger.LogError(
-                    "The HTTP pipeline given to CronitorClient followed a redirect of an error event. Error events are not sent until it stops following redirects (AllowAutoRedirect = false).");
+                CronitorClient.SafeLog(() => _logger.LogError(
+                    "The HTTP pipeline given to CronitorClient followed a redirect of an error event. Error events are not sent until it stops following redirects (AllowAutoRedirect = false)."));
             }
             else if (status >= 200 && status < 300)
             {
@@ -368,14 +368,14 @@ internal sealed class IngestTransport : IDisposable
                 var delay = RetryAfter(response.Headers);
                 Volatile.Write(ref _rateLimitedUntil, Stopwatch.GetTimestamp() + (long)(delay.TotalSeconds * Stopwatch.Frequency));
                 _reportedRateLimit = false;
-                _logger.LogWarning("Cronitor rate limited an error event (HTTP 429); not sending for {Seconds:0} seconds.", delay.TotalSeconds);
+                CronitorClient.SafeLog(() => _logger.LogWarning("Cronitor rate limited an error event (HTTP 429); not sending for {Seconds:0} seconds.", delay.TotalSeconds));
             }
             else if (status == 401 || status == 403)
             {
                 if (!_reportedRejectedKey)
                 {
                     _reportedRejectedKey = true;
-                    _logger.LogError("Cronitor rejected the ingest key (HTTP {Status}). Check CronitorOptions.IngestKey.", status);
+                    CronitorClient.SafeLog(() => _logger.LogError("Cronitor rejected the ingest key (HTTP {Status}). Check CronitorOptions.IngestKey.", status));
                 }
             }
             else
@@ -430,7 +430,7 @@ internal sealed class IngestTransport : IDisposable
         if (!_reportedSendFailure)
         {
             _reportedSendFailure = true;
-            _logger.LogWarning(message + " Further failures are not logged until a send succeeds.", target, detail);
+            CronitorClient.SafeLog(() => _logger.LogWarning(message + " Further failures are not logged until a send succeeds.", target, detail));
         }
     }
 
