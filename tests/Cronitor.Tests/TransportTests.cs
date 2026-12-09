@@ -97,7 +97,7 @@ public class TransportTests
         using var server = new LoopbackServer(_ => (302, new Dictionary<string, string> { ["Location"] = "/elsewhere" }));
         var log = new TestLogger();
         using var client = new CronitorClient(
-            new CronitorOptions { ApiKey = "redirect-api-key", IngestKey = "redirect-ingest-key", IngestUrl = server.Url },
+            new CronitorOptions { ApiKey = "redirect-api-key", IngestKey = "redirect-ingest-key", IngestUrl = server.Url, CaptureUnhandledExceptions = false },
             logger: log);
 
         client.CaptureMessage("hello");
