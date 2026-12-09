@@ -73,14 +73,19 @@ public sealed partial class CronitorClient : IDisposable
         _ownsHttp = ownsHttp;
         Options = options ?? new CronitorOptions();
         Logger = logger ?? NullLogger.Instance;
-        _transport = !ownsHttp ? new IngestTransport(Options, Logger, () => http, ownsHttp: false)
-            : handler is not null ? new IngestTransport(Options, Logger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
-            : new IngestTransport(Options, Logger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
+        SdkLogger = logger is null || ReferenceEquals(logger, NullLogger.Instance) ? NullLogger.Instance : new SuppressedLogger(logger);
+        _transport = !ownsHttp ? new IngestTransport(Options, SdkLogger, () => http, ownsHttp: false)
+            : handler is not null ? new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
+            : new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
         _rootScope = new CronitorScope(() => Options.MaxBreadcrumbs);
         _globalHooks = GlobalHooks.TryInstall(this);
     }
 
     internal bool OwnsGlobalHooks => _globalHooks is not null;
+
+    internal string? HostEnvironment { get; set; }
+
+    internal ILogger SdkLogger { get; }
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
     public CronitorOptions Options { get; }

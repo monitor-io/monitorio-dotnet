@@ -9,6 +9,7 @@ In this guide:
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
 - [Error Tracking](#error-tracking)
+- [Logging and Hosting](#logging-and-hosting)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Upgrading to 2.0](#upgrading-to-20)
@@ -262,6 +263,110 @@ var first = await group.EventAsync(events.GetProperty("data")[0].GetProperty("ev
 ```
 
 `ListErrorAppsAsync` and `ListErrorGroupsAsync` return one page (`Page`, `PageSize`, default 50 rows). Set `AutoPaginate = true` to fetch every page. The API returns at most 200 rows in a page, so a larger `PageSize` is sent as 200.
+
+## Logging and Hosting
+
+`Cronitor.Sdk` integrates directly with `Microsoft.Extensions.Logging`, dependency injection, and the .NET Generic Host without extra packages.
+
+### Worker Service and Generic Host
+
+Call `UseCronitor` on `IHostApplicationBuilder` (`Host.CreateApplicationBuilder`, `WebApplication.CreateBuilder`) or `IHostBuilder` (`Host.CreateDefaultBuilder`). It registers a singleton `CronitorClient`, wires up `CronitorLoggerProvider`, and registers an `IHostedService` that flushes queued events (up to 2 seconds) when the host stops:
+
+```csharp
+using Cronitor;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+var builder = Host.CreateApplicationBuilder(args);
+
+// Reads the "Cronitor" section from configuration (appsettings.json) and CRONITOR_* env vars;
+// the callback overrides both.
+builder.UseCronitor(options =>
+{
+    options.IngestKey = "<ingest key>";
+});
+
+builder.Services.AddHostedService<OrderWorker>();
+
+using var host = builder.Build();
+await host.RunAsync();
+
+sealed class OrderWorker(ILogger<OrderWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        logger.LogInformation("Worker started"); // recorded as a breadcrumb
+        await ProcessOrdersAsync(stoppingToken);  // unhandled exceptions are captured and flushed on stop
+    }
+}
+```
+
+With `Host.CreateDefaultBuilder`:
+
+```csharp
+var host = Host.CreateDefaultBuilder(args)
+    .UseCronitor(options => options.IngestKey = "<ingest key>")
+    .Build();
+```
+
+You can also register services directly on an `IServiceCollection` with `services.AddCronitor(options => ...)` or `services.AddCronitor(existingClient)`. Calling `AddCronitor` more than once is idempotent and registers a single `CronitorClient`, logger provider, and flush hosted service.
+
+When `CronitorOptions.Environment` is not set explicitly, error events use `IHostEnvironment.EnvironmentName` (with `Production`, `Staging`, and `Development` lowercased, and custom names kept as-is) ahead of `DOTNET_ENVIRONMENT` / `ASPNETCORE_ENVIRONMENT`. This does not set `CronitorOptions.Environment` and does not affect telemetry pings.
+
+### Configuration via `appsettings.json`
+
+For a DI-built client, options are applied in order: `CRONITOR_*` environment variables, then the `"Cronitor"` section of `IConfiguration`, then the `configure` callback:
+
+```json
+{
+  "Cronitor": {
+    "ApiKey": "apiKey123",
+    "ApiVersion": "2020-10-01",
+    "Environment": "production",
+    "IngestKey": "<ingest key>",
+    "IngestUrl": "https://cronitor.link",
+    "Release": "2.4.1",
+    "SampleRate": 1.0,
+    "SendDefaultPii": false,
+    "MaxBreadcrumbs": 100,
+    "CaptureUnhandledExceptions": true,
+    "CaptureExceptions": true
+  }
+}
+```
+
+### `Microsoft.Extensions.Logging` (`ILogger`)
+
+`CronitorLoggerProvider` turns `ILogger` calls into breadcrumbs and error events:
+
+- Entries at or above `MinimumEventLevel` (default `LogLevel.Error`) with an exception are captured as exception events (mechanism `ILogger`, `handled: true`); entries without an exception are captured as message events when `CaptureMessagesWithoutException` is `true` (default).
+- Events carry `logger` (category name) and `logentry` with the message template (`{OriginalFormat}`), formatted text, and template parameters so events group by template. Structured values and key-value `BeginScope` entries are attached under `extra`, and non-zero `EventId` values are attached as `event_id` / `event_name` tags.
+- Entries at or above `MinimumBreadcrumbLevel` (default `LogLevel.Information`) are added as breadcrumbs on the active scope.
+- SDK categories starting with `Cronitor` and re-entrant log calls during capture are ignored.
+
+Use `AddCronitor` on `ILoggingBuilder` with an existing client or with the singleton client registered in DI:
+
+```csharp
+using Cronitor;
+using Microsoft.Extensions.Logging;
+
+var cronitor = new CronitorClient(new CronitorOptions { IngestKey = "<ingest key>" });
+
+using var loggerFactory = LoggerFactory.Create(logging =>
+{
+    logging.AddCronitor(cronitor, options =>
+    {
+        options.MinimumEventLevel = LogLevel.Error;
+        options.MinimumBreadcrumbLevel = LogLevel.Information;
+        options.CaptureMessagesWithoutException = true;
+    });
+});
+
+var logger = loggerFactory.CreateLogger("MyApp.Orders");
+logger.LogInformation("Loading order {OrderId}", 1001);
+logger.LogError(ex, "Order {OrderId} failed", 1001);
+```
 
 ## Configuring Monitors
 

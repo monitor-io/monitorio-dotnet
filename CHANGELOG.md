@@ -18,6 +18,14 @@ All notable changes to this project are documented in this file.
 - String-keyed `Exception.Data` entries sent in each exception's `mechanism.data`.
 - Automatic `release` (`<entry assembly>@<version>`) and `environment` (`DOTNET_ENVIRONMENT`,
   `ASPNETCORE_ENVIRONMENT`, `"production"`) detection for error events only.
+- `Microsoft.Extensions.Logging` integration: `CronitorLoggerProvider`, `CronitorLoggingOptions`,
+  and `ILoggingBuilder.AddCronitor(...)` with template-based `logentry`, `logger` category,
+  structured `extra` and `BeginScope` capture, `EventId` tags, scope breadcrumbs, and recursion
+  and SDK-category suppression.
+- Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
+  `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
+  `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
+  on host shutdown.
 
 ### Changed
 
