@@ -21,6 +21,7 @@ namespace Cronitor.AspNetCore;
 internal sealed class CronitorMiddleware
 {
     internal const string UnhandledExceptionMechanism = "AspNetCore.UnhandledException";
+    private const string DeveloperPageUnhandledExceptionEventName = "UnhandledException";
 
     private static readonly object ActiveItemKey = new();
     private static readonly AsyncLocal<ActiveRequest?> CurrentRequest = new();
@@ -46,9 +47,11 @@ internal sealed class CronitorMiddleware
 
         if (ShouldSkipRequest(context, _options))
         {
+            context.Items[ActiveItemKey] = true;
             var skippedRequest = new ActiveRequest(context, skipped: true);
             var previousSkipped = CurrentRequest.Value;
             CurrentRequest.Value = skippedRequest;
+            using var skippedScopePop = _client.PushScope();
             try
             {
                 await _next(context).ConfigureAwait(false);
@@ -62,6 +65,7 @@ internal sealed class CronitorMiddleware
             {
                 skippedRequest.Complete();
                 CurrentRequest.Value = previousSkipped;
+                context.Items.Remove(ActiveItemKey);
             }
 
             return;
@@ -197,9 +201,12 @@ internal sealed class CronitorMiddleware
         CronitorClient client,
         CronitorAspNetCoreOptions options,
         LogLevel logLevel,
+        EventId eventId,
         Exception? exception)
     {
-        if (exception is null || logLevel == LogLevel.None)
+        if (exception is null
+            || logLevel == LogLevel.None
+            || !string.Equals(eventId.Name, DeveloperPageUnhandledExceptionEventName, StringComparison.Ordinal))
         {
             return;
         }
@@ -807,11 +814,43 @@ internal sealed class CronitorMiddleware
                 var previous = _inner.Path;
                 _inner.Path = value;
                 if (!string.Equals(previous, value, StringComparison.OrdinalIgnoreCase)
-                    && GetExceptionFeature(_context) is not null)
+                    && GetExceptionFeature(_context) is { } exceptionFeature
+                    && !IsPathBaseRestore(previous, value, exceptionFeature))
                 {
                     _state.MarkExceptionReexecuted();
                 }
             }
+        }
+
+        private bool IsPathBaseRestore(string? previous, string? value, IExceptionHandlerFeature exceptionFeature)
+        {
+            if (string.IsNullOrEmpty(value)
+                || string.Equals(value, exceptionFeature.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var recordedPathBase = _state.PathBase;
+            if (recordedPathBase.Length == 0)
+            {
+                return false;
+            }
+
+            var prev = previous ?? string.Empty;
+            if (value!.Length <= prev.Length
+                || (prev.Length > 0 && !value.EndsWith(prev, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            var prefix = value.Substring(0, value.Length - prev.Length);
+            var currentPathBase = _inner.PathBase ?? string.Empty;
+            return string.Equals(prefix, recordedPathBase, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(prefix, currentPathBase, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(currentPathBase + prefix, recordedPathBase, StringComparison.OrdinalIgnoreCase)
+                || (prefix.Length > 0
+                    && prefix[0] == '/'
+                    && recordedPathBase.EndsWith(prefix, StringComparison.OrdinalIgnoreCase));
         }
 
         public string QueryString

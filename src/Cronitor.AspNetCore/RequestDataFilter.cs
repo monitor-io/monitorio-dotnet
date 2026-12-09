@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
 namespace Cronitor.AspNetCore;
@@ -34,8 +35,6 @@ internal static class RequestDataFilter
         "Sec-Fetch-Mode",
         "Sec-Fetch-Site",
         "traceparent",
-        "tracestate",
-        "baggage",
         "X-Request-ID",
         "X-Correlation-ID",
         "Referer",
@@ -130,6 +129,8 @@ internal static class RequestDataFilter
         "auth",
         "authorization",
         "key",
+        "keys",
+        "pin",
         "sig",
         "signature",
         "session",
@@ -143,6 +144,26 @@ internal static class RequestDataFilter
         "ssn",
         "csrf",
         "xsrf",
+    };
+
+    private static readonly HashSet<string> SensitiveCodePrefixes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "verification",
+        "confirmation",
+        "mfa",
+        "sms",
+        "email",
+        "2fa",
+        "security",
+        "otp",
+        "auth",
+        "reset",
+        "recovery",
+        "twofactor",
+        "activation",
+        "invite",
+        "device",
+        "user",
     };
 
     private static readonly string[] SensitiveCookieSubstrings =
@@ -247,7 +268,11 @@ internal static class RequestDataFilter
             }
             else if (IsUrlValuedHeaderName(name))
             {
-                result[name] = FilterUrlQuery(header.Value.ToString());
+                result[name] = FilterUrlHeaderValues(header.Value);
+            }
+            else if (string.Equals(name, "baggage", StringComparison.OrdinalIgnoreCase))
+            {
+                result[name] = FilterBaggageHeaderValues(header.Value);
             }
             else
             {
@@ -402,7 +427,173 @@ internal static class RequestDataFilter
             return true;
         }
 
-        return HasSensitiveSegment(name, SensitiveSegments);
+        return HasSensitiveSegment(name, SensitiveSegments, checkSensitiveCodePrefix: true);
+    }
+
+    internal static string FilterUrlHeaderValues(StringValues values)
+    {
+        if (values.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        if (values.Count == 1)
+        {
+            return FilterUrlHeaderValue(values[0] ?? string.Empty);
+        }
+
+        var parts = new string[values.Count];
+        for (var i = 0; i < values.Count; i++)
+        {
+            parts[i] = FilterUrlHeaderValue(values[i] ?? string.Empty);
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    internal static string FilterUrlHeaderValue(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.IndexOf(',') < 0)
+        {
+            return FilterUrlQuery(value);
+        }
+
+        var sb = new StringBuilder(value.Length);
+        var segmentStart = 0;
+        var searchPos = 0;
+        while (searchPos < value.Length)
+        {
+            var comma = value.IndexOf(',', searchPos);
+            if (comma < 0)
+            {
+                break;
+            }
+
+            var nextStart = comma + 1;
+            while (nextStart < value.Length && value[nextStart] == ' ')
+            {
+                nextStart++;
+            }
+
+            var nextComma = value.IndexOf(',', nextStart);
+            var candidateEnd = nextComma >= 0 ? nextComma : value.Length;
+            if (StartsUrlHeaderEntry(value, nextStart, candidateEnd))
+            {
+                sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart)));
+                sb.Append(value, comma, nextStart - comma);
+                segmentStart = nextStart;
+                searchPos = nextStart;
+            }
+            else
+            {
+                searchPos = comma + 1;
+            }
+        }
+
+        sb.Append(FilterUrlQuery(value.Substring(segmentStart)));
+        return sb.ToString();
+    }
+
+    internal static string FilterBaggageHeaderValues(StringValues values)
+    {
+        if (values.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        if (values.Count == 1)
+        {
+            return FilterBaggageValue(values[0] ?? string.Empty);
+        }
+
+        var parts = new string[values.Count];
+        for (var i = 0; i < values.Count; i++)
+        {
+            parts[i] = FilterBaggageValue(values[i] ?? string.Empty);
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    internal static string FilterBaggageValue(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        var sb = new StringBuilder(value.Length);
+        var start = 0;
+        while (start <= value.Length)
+        {
+            var comma = value.IndexOf(',', start);
+            var end = comma >= 0 ? comma : value.Length;
+            AppendFilteredBaggageMember(sb, value.Substring(start, end - start));
+
+            if (comma < 0)
+            {
+                break;
+            }
+
+            sb.Append(',');
+            start = comma + 1;
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendFilteredBaggageMember(StringBuilder sb, string member)
+    {
+        var start = 0;
+        while (start <= member.Length)
+        {
+            var semi = member.IndexOf(';', start);
+            var end = semi >= 0 ? semi : member.Length;
+            var segment = member.Substring(start, end - start);
+            var eq = segment.IndexOf('=');
+            if (eq > 0)
+            {
+                var rawKey = segment.Substring(0, eq);
+                var decodedKey = TryUrlDecode(rawKey.Trim());
+                if (IsSensitiveParameterName(decodedKey))
+                {
+                    sb.Append(rawKey).Append('=').Append(FilteredValue);
+                }
+                else
+                {
+                    sb.Append(segment);
+                }
+            }
+            else
+            {
+                sb.Append(segment);
+            }
+
+            if (semi < 0)
+            {
+                break;
+            }
+
+            sb.Append(';');
+            start = semi + 1;
+        }
+    }
+
+    private static bool StartsUrlHeaderEntry(string value, int start, int end)
+    {
+        if (start >= end)
+        {
+            return false;
+        }
+
+        if (value[start] == '/')
+        {
+            return true;
+        }
+
+        var length = end - start;
+        return value.IndexOf("://", start, length, StringComparison.Ordinal) >= 0
+            || value.IndexOf('?', start, length) >= 0;
     }
 
     internal static string FilterUrlQuery(string value)
@@ -711,9 +902,15 @@ internal static class RequestDataFilter
         }
     }
 
-    private static bool HasSensitiveSegment(string text, HashSet<string> segments)
+    private static bool HasSensitiveSegment(
+        string text,
+        HashSet<string> segments,
+        bool checkSensitiveCodePrefix = false)
     {
         var start = -1;
+        string? previousSegment = null;
+        string? lastSegment = null;
+
         for (var i = 0; i <= text.Length; i++)
         {
             var atEnd = i == text.Length;
@@ -722,12 +919,19 @@ internal static class RequestDataFilter
 
             if (!isAlnum)
             {
-                if (start >= 0 && segments.Contains(text.Substring(start, i - start)))
+                if (start >= 0)
                 {
-                    return true;
+                    var segment = text.Substring(start, i - start);
+                    if (segments.Contains(segment))
+                    {
+                        return true;
+                    }
+
+                    previousSegment = lastSegment;
+                    lastSegment = segment;
+                    start = -1;
                 }
 
-                start = -1;
                 continue;
             }
 
@@ -737,19 +941,27 @@ internal static class RequestDataFilter
                 continue;
             }
 
-            // Split on camelCase transitions (e.g. apiKey -> api, Key).
-            if (char.IsUpper(ch) && char.IsLower(text[i - 1]))
+            var isCamelBoundary = char.IsUpper(ch)
+                && (char.IsLower(text[i - 1])
+                    || (char.IsUpper(text[i - 1]) && i + 1 < text.Length && char.IsLower(text[i + 1])));
+            if (isCamelBoundary)
             {
-                if (segments.Contains(text.Substring(start, i - start)))
+                var segment = text.Substring(start, i - start);
+                if (segments.Contains(segment))
                 {
                     return true;
                 }
 
+                previousSegment = lastSegment;
+                lastSegment = segment;
                 start = i;
             }
         }
 
-        return false;
+        return checkSensitiveCodePrefix
+            && previousSegment is not null
+            && string.Equals(lastSegment, "code", StringComparison.OrdinalIgnoreCase)
+            && SensitiveCodePrefixes.Contains(previousSegment);
     }
 
     internal static string? FormatPort(HttpContext context)

@@ -689,14 +689,17 @@ public class AspNetCoreMiddlewareTests
             req.Headers.TryAddWithoutValidation("X-Keyword", "keep-me");
             req.Headers.TryAddWithoutValidation("X-Correlation-ID", "corr-1");
             req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "navigate");
-            req.Headers.TryAddWithoutValidation("baggage", "env=prod");
+            req.Headers.TryAddWithoutValidation("baggage", "userId=alice%40example.com,session_token=bag-secret,env=prod");
+            req.Headers.TryAddWithoutValidation("tracestate", "congo=t61rcWkgMzE,acme=userEmail:alice@example.com");
             req.Headers.TryAddWithoutValidation("X-Original-URL", "/reset?token=orig-1;session=orig-2&page=2");
+            req.Headers.TryAddWithoutValidation("X-Original-URL", "/other?token=orig-3&ok=1");
             req.Headers.TryAddWithoutValidation("X-Rewrite-URL", "/reset?code=rw-1&ok=1");
             req.Headers.TryAddWithoutValidation("X-Waws-Unencoded-Url", "/reset?password=waws-1");
             req.Headers.TryAddWithoutValidation("X-Envoy-Original-Path", "/reset?api_key=envoy-1");
             req.Headers.TryAddWithoutValidation("X-Original-URI", "/reset?jwt=uri-1");
             req.Headers.TryAddWithoutValidation("X-Forwarded-Uri", "/reset?secret=fwd-1");
             req.Headers.TryAddWithoutValidation("Referer", "https://app.example.com/reset?token=tok-1;session=sem-1&password=pw-1&page=2#top");
+            req.Headers.TryAddWithoutValidation("Referer", "https://app.example.com/next?token=tok-3&ok=1");
             req.Headers.TryAddWithoutValidation("Origin", "https://app.example.com?jwt=tok-2&ok=1");
             return req;
         }
@@ -752,6 +755,7 @@ public class AspNetCoreMiddlewareTests
                          "X-authentik-email", "X-Pomerium-Claim-Email",
                          "X-Original-URL", "X-Rewrite-URL", "X-Waws-Unencoded-Url",
                          "X-Envoy-Original-Path", "X-Original-URI", "X-Forwarded-Uri",
+                         "baggage", "tracestate",
                      }.Concat(credentialHeaders))
             {
                 Assert.False(headers.TryGetProperty(dropped, out _), $"Expected {dropped} to be omitted");
@@ -760,8 +764,9 @@ public class AspNetCoreMiddlewareTests
             Assert.Equal("[Filtered]", headers.GetProperty("Accept-Token").GetString());
             Assert.Equal("corr-1", headers.GetProperty("X-Correlation-ID").GetString());
             Assert.Equal("navigate", headers.GetProperty("Sec-Fetch-Mode").GetString());
-            Assert.Equal("env=prod", headers.GetProperty("baggage").GetString());
-            Assert.Equal("https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=2#top", headers.GetProperty("Referer").GetString());
+            Assert.Equal(
+                "https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=2#top, https://app.example.com/next?token=[Filtered]&ok=1",
+                headers.GetProperty("Referer").GetString());
             Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=1", headers.GetProperty("Origin").GetString());
 
             await app.Http.PostAsync("/form", new FormUrlEncodedContent(new Dictionary<string, string>
@@ -826,7 +831,15 @@ public class AspNetCoreMiddlewareTests
                 Assert.Equal("[Filtered]", headers.GetProperty(cred).GetString());
             }
 
-            Assert.Equal("/reset?token=[Filtered];session=[Filtered]&page=2", headers.GetProperty("X-Original-URL").GetString());
+            Assert.Equal(
+                "userId=alice%40example.com,session_token=[Filtered],env=prod",
+                headers.GetProperty("baggage").GetString());
+            Assert.Equal(
+                "congo=t61rcWkgMzE,acme=userEmail:alice@example.com",
+                headers.GetProperty("tracestate").GetString());
+            Assert.Equal(
+                "/reset?token=[Filtered];session=[Filtered]&page=2, /other?token=[Filtered]&ok=1",
+                headers.GetProperty("X-Original-URL").GetString());
             Assert.Equal("/reset?code=[Filtered]&ok=1", headers.GetProperty("X-Rewrite-URL").GetString());
             Assert.Equal("/reset?password=[Filtered]", headers.GetProperty("X-Waws-Unencoded-Url").GetString());
             Assert.Equal("/reset?api_key=[Filtered]", headers.GetProperty("X-Envoy-Original-Path").GetString());
@@ -1106,7 +1119,7 @@ public class AspNetCoreMiddlewareTests
     [Fact]
     public async Task CustomExceptionHandlerFeatureWithoutEndpointFallsBackToCurrentRoute()
     {
-        await using var app = await KestrelTestApp.StartAsync(
+        await using (var app = await KestrelTestApp.StartAsync(
             configureApp: web =>
             {
                 web.UseRouting();
@@ -1127,13 +1140,45 @@ public class AspNetCoreMiddlewareTests
                     }
                 });
                 web.MapGet("/orders/{id:int}", (int id) => { throw new InvalidOperationException($"order {id}"); });
-            });
+            }))
+        {
+            using var response = await app.Http.GetAsync("/orders/12345");
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
 
-        using var response = await app.Http.GetAsync("/orders/12345");
-        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            var ev = Assert.Single(await WaitForEnvelopesAsync(app.Harness, 1)).Event;
+            Assert.Equal("GET /orders/{id:int}", ev.GetProperty("transaction").GetString());
+        }
 
-        var ev = Assert.Single(await WaitForEnvelopesAsync(app.Harness, 1)).Event;
-        Assert.Equal("GET /orders/{id:int}", ev.GetProperty("transaction").GetString());
+        await using (var pathBaseApp = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.UsePathBase("/app");
+                web.UseRouting();
+                web.Use(async (ctx, next) =>
+                {
+                    try
+                    {
+                        await next();
+                    }
+                    catch (Exception ex)
+                    {
+                        ctx.Features.Set<IExceptionHandlerPathFeature>(new ExceptionHandlerFeature
+                        {
+                            Error = ex,
+                            Path = ctx.Request.Path.Value!,
+                        });
+                        ctx.Response.StatusCode = 500;
+                    }
+                });
+                web.MapGet("/orders/{id:int}", (int id) => { throw new InvalidOperationException($"order {id}"); });
+            }))
+        {
+            using var response = await pathBaseApp.Http.GetAsync("/app/orders/12345");
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+            var ev = Assert.Single(await WaitForEnvelopesAsync(pathBaseApp.Harness, 1)).Event;
+            Assert.Equal("GET /app/orders/{id:int}", ev.GetProperty("transaction").GetString());
+        }
     }
 
     [Fact]
@@ -1224,6 +1269,225 @@ public class AspNetCoreMiddlewareTests
         Assert.DoesNotContain(bobCrumbs, c => c.Contains("Microsoft.AspNetCore.HostFiltering", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task CaptureStartupErrorsReportsHostingDiagnosticsStartupFailure()
+    {
+        using var harness = new CaptureHarness();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = "Production",
+            Args = new[] { "--captureStartupErrors=true" },
+        });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddCronitor(harness.Client);
+        builder.Logging.AddCronitor();
+        builder.Services.AddCronitorAspNetCore();
+
+        await using var app = builder.Build();
+        app.UseMiddleware<ThrowingConstructorMiddleware>();
+        app.MapGet("/ok", () => "ok");
+        await app.StartAsync();
+
+        var address = app.Services.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()
+            .Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()!
+            .Addresses.First();
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+        using var response = await http.GetAsync("/ok");
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+        var envelopes = await WaitForEnvelopesAsync(harness, 1);
+        await app.StopAsync();
+
+        Assert.Contains(
+            envelopes,
+            e => e.Event.TryGetProperty("logger", out var logger)
+                 && string.Equals(logger.GetString(), "Microsoft.AspNetCore.Hosting.Diagnostics", StringComparison.Ordinal)
+                 && e.Event.GetRawText().Contains("startup constructor boom", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FilteredRequestsDoNotLeakBreadcrumbsToOtherRequests()
+    {
+        await using (var app = await KestrelTestApp.StartAsync(
+            configureAspNetCore: a => a.FilterRequest = ctx => ctx.Request.Path.StartsWithSegments("/webhooks"),
+            configureApp: web =>
+            {
+                web.MapGet("/webhooks", (ILoggerFactory lf) =>
+                {
+                    lf.CreateLogger("MyApp.Webhooks").LogInformation("Webhook for {Email}", "alice@example.com");
+                    return Results.Ok("ok");
+                });
+                web.MapGet("/real", () => { throw new InvalidOperationException("real boom"); });
+            }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await app.Http.GetAsync("/webhooks")).StatusCode);
+            Assert.Equal(HttpStatusCode.InternalServerError, (await app.Http.GetAsync("/real")).StatusCode);
+
+            var envelope = Assert.Single(await WaitForEnvelopesAsync(app.Harness, 1));
+            var crumbs = envelope.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()
+                .Select(c => c.GetRawText())
+                .ToList();
+            Assert.DoesNotContain(crumbs, c => c.Contains("alice@example.com", StringComparison.Ordinal));
+            Assert.DoesNotContain(crumbs, c => c.Contains("/webhooks", StringComparison.Ordinal));
+        }
+
+        await using (var parallelApp = await KestrelTestApp.StartAsync(
+            configureAspNetCore: a => a.FilterRequest = ctx => ctx.Request.Path.StartsWithSegments("/health"),
+            configureApp: web =>
+            {
+                web.MapGet("/health/{n:int}", (int n, ILoggerFactory lf) =>
+                {
+                    lf.CreateLogger("MyApp.Health").LogInformation("probe SKIPPED-{N}", n);
+                    return Results.Ok("ok");
+                });
+                web.MapGet("/real/{n:int}", (int n, ILoggerFactory lf) =>
+                {
+                    lf.CreateLogger("MyApp.Real").LogInformation("work REAL-{N}", n);
+                    throw new InvalidOperationException($"real {n}");
+                });
+            }))
+        {
+            await Task.WhenAll(Enumerable.Range(0, 150).Select(async i =>
+            {
+                using var resp = await parallelApp.Http.GetAsync($"/health/{i}");
+            }));
+            await Task.WhenAll(Enumerable.Range(0, 150).Select(async i =>
+            {
+                using var resp = await parallelApp.Http.GetAsync($"/real/{i}");
+            }));
+
+            var envelopes = await WaitForEnvelopesAsync(parallelApp.Harness, 150);
+            Assert.Equal(150, envelopes.Count);
+            foreach (var env in envelopes)
+            {
+                var value = env.Exceptions.EnumerateArray().Last().GetProperty("value").GetString()!;
+                var expectedId = value.Split(' ')[1];
+                var crumbs = env.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()
+                    .Select(c => c.GetRawText())
+                    .ToList();
+                Assert.DoesNotContain(crumbs, c => c.Contains("SKIPPED-", StringComparison.Ordinal));
+                Assert.DoesNotContain(
+                    crumbs,
+                    c => c.Contains("REAL-", StringComparison.Ordinal)
+                         && !c.Contains($"REAL-{expectedId}", StringComparison.Ordinal));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SensitiveCodeAndSegmentKeyMatcherFiltersCredentialsAndKeepsBenignCodes()
+    {
+        var cases = new (string Key, bool ShouldFilter)[]
+        {
+            ("api_keys", true),
+            ("access_keys", true),
+            ("pin", true),
+            ("pin_code", true),
+            ("device_code", true),
+            ("user_code", true),
+            ("verification_code", true),
+            ("verificationCode", true),
+            ("confirmation_code", true),
+            ("mfa_code", true),
+            ("mfaCode", true),
+            ("sms_code", true),
+            ("email_code", true),
+            ("2fa_code", true),
+            ("security_code", true),
+            ("otp_code", true),
+            ("auth_code", true),
+            ("reset_code", true),
+            ("recovery_code", true),
+            ("twofactor_code", true),
+            ("activation_code", true),
+            ("invite_code", true),
+            ("Input.VerificationCode", true),
+            ("country_code", false),
+            ("zipcode", false),
+            ("postal_code", false),
+            ("area_code", false),
+            ("currency_code", false),
+            ("status_code", false),
+            ("promo_code", false),
+            ("Input.CountryCode", false),
+            ("hotpink", false),
+        };
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureAspNetCore: a => a.CaptureRequestBody = true,
+            configureApp: web =>
+            {
+                web.MapPost("/keys", async (HttpContext ctx) =>
+                {
+                    using var reader = new StreamReader(ctx.Request.Body);
+                    _ = await reader.ReadToEndAsync();
+                    throw new InvalidOperationException("keys boom");
+                });
+            });
+
+        var query = string.Join("&", cases.Select((c, i) => $"{c.Key}=val{i}"));
+        var jsonMap = cases.Select((c, i) => new KeyValuePair<string, string>(c.Key, $"val{i}"))
+            .ToDictionary(p => p.Key, p => p.Value);
+        using var content = new StringContent(JsonSerializer.Serialize(jsonMap), Encoding.UTF8, "application/json");
+        using var resp = await app.Http.PostAsync($"/keys?{query}", content);
+        Assert.Equal(HttpStatusCode.InternalServerError, resp.StatusCode);
+
+        var req = Assert.Single(await WaitForEnvelopesAsync(app.Harness, 1)).Event.GetProperty("request");
+        var qs = req.GetProperty("query_string").GetString()!;
+        var data = req.GetProperty("data");
+
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var (key, shouldFilter) = cases[i];
+            var expected = shouldFilter ? "[Filtered]" : $"val{i}";
+            Assert.Contains($"{key}={expected}", qs);
+            Assert.Equal(expected, data.GetProperty(key).GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DevelopmentThrowingFilterStillProducesSingleEventForEndpointException(bool userFilterFirst)
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            environmentName: "Development",
+            configureBuilder: b =>
+            {
+                var descriptor = ServiceDescriptor.Singleton<IDeveloperPageExceptionFilter, ThrowingDeveloperPageFilter>();
+                if (userFilterFirst)
+                {
+                    b.Services.Insert(0, descriptor);
+                }
+                else
+                {
+                    b.Services.Add(descriptor);
+                }
+            },
+            configureApp: web => web.MapGet("/dev-throw/{id:int}", (int id) =>
+            {
+                throw new InvalidOperationException($"endpoint boom {id}");
+            }));
+
+        try
+        {
+            using var resp = await app.Http.GetAsync("/dev-throw/9");
+        }
+        catch (HttpRequestException)
+        {
+        }
+
+        await WaitForEnvelopesAsync(app.Harness, 1);
+        await Task.Delay(200);
+        var envelope = Assert.Single(app.Harness.Envelopes());
+        Assert.Equal("GET /dev-throw/{id:int}", envelope.Event.GetProperty("transaction").GetString());
+        var ex = Assert.Single(envelope.Exceptions.EnumerateArray());
+        Assert.Equal("endpoint boom 9", ex.GetProperty("value").GetString());
+        Assert.Equal("AspNetCore.UnhandledException", ex.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+    }
+
     private sealed class ShortCircuitDeveloperPageFilter : IDeveloperPageExceptionFilter
     {
         public async Task HandleExceptionAsync(ErrorContext errorContext, Func<ErrorContext, Task> next)
@@ -1231,6 +1495,20 @@ public class AspNetCoreMiddlewareTests
             errorContext.HttpContext.Response.StatusCode = 418;
             await errorContext.HttpContext.Response.WriteAsync("custom-dev-page");
         }
+    }
+
+    private sealed class ThrowingDeveloperPageFilter : IDeveloperPageExceptionFilter
+    {
+        public Task HandleExceptionAsync(ErrorContext errorContext, Func<ErrorContext, Task> next) =>
+            throw new InvalidCastException("filter bug");
+    }
+
+    private sealed class ThrowingConstructorMiddleware
+    {
+        public ThrowingConstructorMiddleware(RequestDelegate next) =>
+            throw new InvalidOperationException("startup constructor boom");
+
+        public Task InvokeAsync(HttpContext context) => Task.CompletedTask;
     }
 
     private static async Task<List<SentEnvelope>> WaitForEnvelopesAsync(CaptureHarness harness, int expectedCount)

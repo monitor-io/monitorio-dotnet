@@ -48,7 +48,11 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             services.Configure(configure);
         }
 
-        CronitorLoggingBuilderExtensions.AddIgnoredCategory(services, HostingDiagnosticsCategory);
+        CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostingDiagnosticsCategory);
+        CronitorLoggingBuilderExtensions.AddCategoryEventFilter(
+            services,
+            HostingDiagnosticsCategory,
+            static (logLevel, exception) => exception is not null || logLevel >= LogLevel.Error);
         CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, KestrelCategory);
         CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostFilteringCategory);
         CronitorLoggingBuilderExtensions.AddCategoryInterceptor(
@@ -64,11 +68,11 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         return services;
     }
 
-    private static Action<CronitorClient, LogLevel, Exception?> CreateDeveloperPageInterceptor(IServiceProvider services)
+    private static Action<CronitorClient, LogLevel, EventId, Exception?> CreateDeveloperPageInterceptor(IServiceProvider services)
     {
         var options = services.GetService<IOptions<CronitorAspNetCoreOptions>>()?.Value ?? new CronitorAspNetCoreOptions();
-        return (client, logLevel, exception) =>
-            CronitorMiddleware.HandleDeveloperPageLog(client, options, logLevel, exception);
+        return (client, logLevel, eventId, exception) =>
+            CronitorMiddleware.HandleDeveloperPageLog(client, options, logLevel, eventId, exception);
     }
 
     private sealed class CronitorAspNetCoreOptionsSetup : IConfigureOptions<CronitorAspNetCoreOptions>

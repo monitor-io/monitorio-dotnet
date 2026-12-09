@@ -436,7 +436,7 @@ public class LoggingTests
     public void IgnoredCategoriesAndCategoryInterceptorsBypassDefaultEventsAndBreadcrumbs()
     {
         using var harness = new CaptureHarness();
-        var intercepted = new List<(LogLevel Level, Exception? Exception)>();
+        var intercepted = new List<(LogLevel Level, EventId EventId, Exception? Exception)>();
         var options = new CronitorLoggingOptions
         {
             MinimumEventLevel = LogLevel.Information,
@@ -444,7 +444,7 @@ public class LoggingTests
         };
         options.IgnoreCategory("Ignored.All");
         options.IgnoreBreadcrumbCategory("Ignored.Crumbs");
-        options.AddCategoryInterceptor("Intercepted.Category", (_, level, ex) => intercepted.Add((level, ex)));
+        options.AddCategoryInterceptor("Intercepted.Category", (_, level, eventId, ex) => intercepted.Add((level, eventId, ex)));
 
         using var provider = new CronitorLoggerProvider(harness.Client, options);
 
@@ -458,10 +458,11 @@ public class LoggingTests
         var boom = new InvalidOperationException("intercepted");
         var interceptedLogger = provider.CreateLogger("Intercepted.Category");
         Assert.True(interceptedLogger.IsEnabled(LogLevel.Error));
-        interceptedLogger.LogError(boom, "intercepted");
+        interceptedLogger.LogError(new EventId(1, "UnhandledException"), boom, "intercepted");
 
         var single = Assert.Single(intercepted);
         Assert.Equal(LogLevel.Error, single.Level);
+        Assert.Equal("UnhandledException", single.EventId.Name);
         Assert.Same(boom, single.Exception);
 
         var ev = Assert.Single(harness.Envelopes()).Event;

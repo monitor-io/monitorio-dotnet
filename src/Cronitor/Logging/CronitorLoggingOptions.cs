@@ -12,6 +12,7 @@ public sealed class CronitorLoggingOptions
 {
     private List<string>? _ignoredCategories;
     private List<string>? _ignoredBreadcrumbCategories;
+    private List<CronitorLogCategoryEventFilter>? _categoryEventFilters;
     private List<CronitorLogCategoryInterceptor>? _categoryInterceptors;
 
     /// <summary>
@@ -36,6 +37,8 @@ public sealed class CronitorLoggingOptions
 
     internal IReadOnlyList<string>? IgnoredBreadcrumbCategories => _ignoredBreadcrumbCategories;
 
+    internal IReadOnlyList<CronitorLogCategoryEventFilter>? CategoryEventFilters => _categoryEventFilters;
+
     internal IReadOnlyList<CronitorLogCategoryInterceptor>? CategoryInterceptors => _categoryInterceptors;
 
     internal void IgnoreCategory(string categoryPrefix) =>
@@ -44,7 +47,26 @@ public sealed class CronitorLoggingOptions
     internal void IgnoreBreadcrumbCategory(string categoryPrefix) =>
         AddUniqueCategory(ref _ignoredBreadcrumbCategories, categoryPrefix);
 
-    internal void AddCategoryInterceptor(string categoryPrefix, Action<CronitorClient, LogLevel, Exception?> handler)
+    internal void AddCategoryEventFilter(string categoryPrefix, Func<LogLevel, Exception?, bool> predicate)
+    {
+        if (string.IsNullOrEmpty(categoryPrefix) || predicate is null)
+        {
+            return;
+        }
+
+        _categoryEventFilters ??= new List<CronitorLogCategoryEventFilter>();
+        for (var i = 0; i < _categoryEventFilters.Count; i++)
+        {
+            if (string.Equals(_categoryEventFilters[i].CategoryPrefix, categoryPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        _categoryEventFilters.Add(new CronitorLogCategoryEventFilter(categoryPrefix, predicate));
+    }
+
+    internal void AddCategoryInterceptor(string categoryPrefix, Action<CronitorClient, LogLevel, EventId, Exception?> handler)
     {
         if (string.IsNullOrEmpty(categoryPrefix) || handler is null)
         {
@@ -83,9 +105,22 @@ public sealed class CronitorLoggingOptions
     }
 }
 
+internal readonly struct CronitorLogCategoryEventFilter
+{
+    public CronitorLogCategoryEventFilter(string categoryPrefix, Func<LogLevel, Exception?, bool> predicate)
+    {
+        CategoryPrefix = categoryPrefix;
+        Predicate = predicate;
+    }
+
+    public string CategoryPrefix { get; }
+
+    public Func<LogLevel, Exception?, bool> Predicate { get; }
+}
+
 internal readonly struct CronitorLogCategoryInterceptor
 {
-    public CronitorLogCategoryInterceptor(string categoryPrefix, Action<CronitorClient, LogLevel, Exception?> handler)
+    public CronitorLogCategoryInterceptor(string categoryPrefix, Action<CronitorClient, LogLevel, EventId, Exception?> handler)
     {
         CategoryPrefix = categoryPrefix;
         Handler = handler;
@@ -93,5 +128,5 @@ internal readonly struct CronitorLogCategoryInterceptor
 
     public string CategoryPrefix { get; }
 
-    public Action<CronitorClient, LogLevel, Exception?> Handler { get; }
+    public Action<CronitorClient, LogLevel, EventId, Exception?> Handler { get; }
 }
