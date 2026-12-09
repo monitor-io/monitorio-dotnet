@@ -731,45 +731,94 @@ public class HostingTests
     }
 
     [Fact]
-    public void HostLogFilterAllowsCronitorMinimumsAndHonorsCronitorConfigSection()
+    public void HostLogFiltersApplyToCronitorAndTheCronitorConfigSectionOverridesThem()
     {
-        using (var harness = new CaptureHarness())
+        static JsonElement ErrorAfterInformation(CaptureHarness harness, Dictionary<string, string?> logging)
         {
             var builder = Host.CreateApplicationBuilder();
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Logging:LogLevel:Default"] = "Warning",
-            });
+            builder.Configuration.AddInMemoryCollection(logging);
             builder.Services.AddCronitor(harness.Client);
 
             using var host = builder.Build();
             var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp.Orders");
             logger.LogInformation("Loaded order {OrderId}", 1001);
             logger.LogError("Order failed");
+            return harness.Event();
+        }
 
-            var ev = harness.Event();
+        // The host's filter holds Information back, for Cronitor as for every other provider.
+        using (var harness = new CaptureHarness())
+        {
+            var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Warning",
+            });
+            Assert.False(ev.TryGetProperty("breadcrumbs", out _));
+        }
+
+        // The Cronitor section gives Cronitor more than the host default...
+        using (var harness = new CaptureHarness())
+        {
+            var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Warning",
+                ["Logging:Cronitor:LogLevel:Default"] = "Information",
+            });
             var crumb = Assert.Single(ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray());
             Assert.Equal("Loaded order 1001", crumb.GetProperty("message").GetString());
         }
 
+        // ...or less.
         using (var harness = new CaptureHarness())
         {
-            var builder = Host.CreateApplicationBuilder();
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
             {
-                ["Logging:LogLevel:Default"] = "Warning",
+                ["Logging:LogLevel:Default"] = "Information",
                 ["Logging:Cronitor:LogLevel:Default"] = "Error",
             });
-            builder.Services.AddCronitor(harness.Client);
-
-            using var host = builder.Build();
-            var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp.Orders");
-            logger.LogInformation("Filtered by Cronitor section");
-            logger.LogError("Order failed");
-
-            var ev = harness.Event();
             Assert.False(ev.TryGetProperty("breadcrumbs", out _));
         }
+    }
+
+    [Fact]
+    public void FrameworkCategoriesHeldAtWarningByTheHostAddNoBreadcrumbs()
+    {
+        using var harness = new CaptureHarness();
+        var builder = Host.CreateApplicationBuilder();
+
+        // The usual appsettings.json: the application at Information, the noisy framework categories at Warning.
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Logging:LogLevel:Default"] = "Information",
+            ["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning",
+            ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Warning",
+            ["Logging:LogLevel:System.Net.Http.HttpClient"] = "Warning",
+        });
+        builder.Services.AddCronitor(harness.Client);
+
+        using var host = builder.Build();
+        var factory = host.Services.GetRequiredService<ILoggerFactory>();
+        var requests = factory.CreateLogger("Microsoft.AspNetCore.Hosting.Diagnostics");
+        var sql = factory.CreateLogger("Microsoft.EntityFrameworkCore.Database.Command");
+        var http = factory.CreateLogger("System.Net.Http.HttpClient.payments.LogicalHandler");
+        var app = factory.CreateLogger("MyApp.Orders");
+
+        Assert.False(requests.IsEnabled(LogLevel.Information));
+        Assert.False(sql.IsEnabled(LogLevel.Information));
+        Assert.False(http.IsEnabled(LogLevel.Information));
+        Assert.True(app.IsEnabled(LogLevel.Information));
+
+        requests.LogInformation("Request starting HTTP/1.1 GET https://shop.example/pay?card=4111111111111111&session_token=s3cr3t");
+        sql.LogInformation("Executed DbCommand (2ms) [Parameters=[@p0='ada@example.com'], CommandType='Text'] SELECT 1");
+        http.LogInformation("Start processing HTTP request GET https://api.example/charge?api_key=sk_live_abc123");
+        app.LogInformation("Loading order {OrderId}", 1001);
+        http.LogWarning("Slow response from payments");
+        app.LogError("Order failed");
+
+        var crumbs = harness.Event().GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()
+            .Select(c => c.GetProperty("message").GetString())
+            .ToList();
+        Assert.Equal(new[] { "Loading order 1001", "Slow response from payments" }, crumbs);
     }
 
     [Fact]

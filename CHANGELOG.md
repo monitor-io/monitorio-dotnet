@@ -21,8 +21,10 @@ All notable changes to this project are documented in this file.
 - `Microsoft.Extensions.Logging` integration: `CronitorLoggerProvider` (`[ProviderAlias("Cronitor")]`),
   `CronitorLoggingOptions`, `CronitorLogEntry` (`CronitorEvent.LogEntry`), and
   `ILoggingBuilder.AddCronitor(...)` with template-based `logentry`, `logger` category,
-  structured `extra` and `BeginScope` capture, `EventId` tags, scope breadcrumbs, default
-  provider log filtering, and recursion and SDK-category (`Cronitor` / `Cronitor.*`) suppression.
+  structured `extra` and `BeginScope` capture, `EventId` tags, scope breadcrumbs, and recursion
+  and SDK-category (`Cronitor` / `Cronitor.*`) suppression. The provider follows the host's log
+  filters and adds no rule of its own: a category held at `Warning` adds no `Information`
+  breadcrumbs, and `Logging:Cronitor:LogLevel` gives Cronitor more or less than other providers.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
