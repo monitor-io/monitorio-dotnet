@@ -20,12 +20,18 @@ internal sealed class ExtraSanitizer
     public const int MaxStringLength = 4000;
     public const int MaxKeyLength = 256;
     public const int MaxTotalLength = 500_000;
+    public const int MaxExceptionDataLength = 64_000;
+    public const int MaxContextsLength = 100_000;
     public const string Cycle = "<cycle>";
     public const string Trimmed = "<trimmed>";
 
     private readonly HashSet<object> _open = new(ReferenceComparer.Instance);
     private int _values = MaxValues;
-    private int _length = MaxTotalLength;
+    private int _length;
+
+    private ExtraSanitizer(int maxTotalLength = MaxTotalLength) => _length = maxTotalLength;
+
+    private bool HasTextBudget => _length > 0;
 
     public static Dictionary<string, object?> Sanitize(IDictionary<string, object?>? extra)
     {
@@ -67,7 +73,7 @@ internal sealed class ExtraSanitizer
         }
 
         var result = new Dictionary<string, object?>();
-        var sanitizer = new ExtraSanitizer();
+        var sanitizer = new ExtraSanitizer(MaxExceptionDataLength);
         try
         {
             foreach (DictionaryEntry entry in data)
@@ -77,7 +83,7 @@ internal sealed class ExtraSanitizer
                     continue;
                 }
 
-                if (!sanitizer.Take())
+                if (!sanitizer.HasTextBudget || !sanitizer.Take())
                 {
                     break;
                 }
@@ -101,7 +107,7 @@ internal sealed class ExtraSanitizer
             return result;
         }
 
-        var sanitizer = new ExtraSanitizer();
+        var sanitizer = new ExtraSanitizer(MaxContextsLength);
         try
         {
             foreach (var pair in contexts)
@@ -111,22 +117,23 @@ internal sealed class ExtraSanitizer
                     continue;
                 }
 
-                if (!sanitizer.Take())
+                if (!sanitizer.HasTextBudget || !sanitizer.Take())
                 {
                     break;
                 }
 
+                var key = sanitizer.Key(pair.Key);
                 var sanitized = sanitizer.Convert(pair.Value, 1);
                 if (sanitized is Dictionary<string, object?> map)
                 {
                     if (map.Count > 0)
                     {
-                        result[sanitizer.Key(pair.Key)] = map;
+                        result[key] = map;
                     }
                 }
                 else if (sanitized is not null)
                 {
-                    result[sanitizer.Key(pair.Key)] = new Dictionary<string, object?> { ["value"] = sanitized };
+                    result[key] = new Dictionary<string, object?> { ["value"] = sanitized };
                 }
             }
         }
@@ -136,6 +143,79 @@ internal sealed class ExtraSanitizer
         }
 
         return result;
+    }
+
+    public static Dictionary<string, object?> CloneMap(IDictionary<string, object?>? source, int maxTotalLength = MaxTotalLength)
+    {
+        var result = new Dictionary<string, object?>();
+        if (source is null)
+        {
+            return result;
+        }
+
+        var sanitizer = new ExtraSanitizer(maxTotalLength);
+        try
+        {
+            foreach (var pair in source)
+            {
+                if (!sanitizer.Take())
+                {
+                    break;
+                }
+
+                if (pair.Key is not null)
+                {
+                    result[pair.Key] = sanitizer.CloneEntry(pair.Value);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
+    public static object? CloneValue(object? value) =>
+        value is null ? null : new ExtraSanitizer().CloneEntry(value);
+
+    private object? CloneEntry(object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (value is Dictionary<string, string> stringMap
+            && value.GetType() == typeof(Dictionary<string, string>)
+            && stringMap.Count <= MaxValues)
+        {
+            try
+            {
+                return new Dictionary<string, string>(stringMap);
+            }
+            catch (Exception)
+            {
+                // Fall through to general conversion if concurrent mutation occurred.
+            }
+        }
+
+        if (value is List<string> stringList
+            && value.GetType() == typeof(List<string>)
+            && stringList.Count <= MaxValues)
+        {
+            try
+            {
+                return new List<string>(stringList);
+            }
+            catch (Exception)
+            {
+                // Fall through to general conversion if concurrent mutation occurred.
+            }
+        }
+
+        return Convert(value, 1);
     }
 
     private static string Unreadable(Exception exception)

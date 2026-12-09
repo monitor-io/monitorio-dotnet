@@ -94,15 +94,10 @@ public sealed class CronitorEvent
 
     internal CronitorEvent Clone()
     {
-        var contexts = new Dictionary<string, object?>();
-        if (Contexts is not null)
+        var request = Request?.Clone();
+        if (request is not null && request.Data is not null)
         {
-            foreach (var entry in Contexts)
-            {
-                contexts[entry.Key] = entry.Value is Dictionary<string, object?> map
-                    ? new Dictionary<string, object?>(map)
-                    : entry.Value;
-            }
+            request.Data = ExtraSanitizer.CloneValue(request.Data);
         }
 
         return new CronitorEvent(
@@ -111,10 +106,10 @@ public sealed class CronitorEvent
             Level,
             Message,
             Tags is null ? new Dictionary<string, string>() : new Dictionary<string, string>(Tags),
-            Extra is null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(Extra),
-            contexts,
+            ExtraSanitizer.CloneMap(Extra),
+            ExtraSanitizer.CloneMap(Contexts, ExtraSanitizer.MaxContextsLength),
             User?.Clone(),
-            Request?.Clone(),
+            request,
             Transaction,
             Fingerprint is null ? null : new List<string>(Fingerprint),
             Release,

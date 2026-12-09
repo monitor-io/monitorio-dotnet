@@ -95,7 +95,8 @@ public class ErrorCaptureCoreTests
             Assert.Equal($"name-{id}", user.GetProperty("username").GetString());
             Assert.Equal($"{id}@example.com", user.GetProperty("email").GetString());
             Assert.Equal($"10.0.0.{id}", user.GetProperty("ip_address").GetString());
-            Assert.Equal($"tier-{id}", user.GetProperty("tier").GetString());
+            Assert.False(user.TryGetProperty("tier", out _));
+            Assert.Equal($"tier-{id}", user.GetProperty("other").GetProperty("tier").GetString());
 
             var tags = ev.GetProperty("tags");
             Assert.Equal("yes", tags.GetProperty("root").GetString());
@@ -240,27 +241,41 @@ public class ErrorCaptureCoreTests
                 ev.Tags["modified"] = "true";
                 ev.Extra["added"] = 99;
                 ev.Contexts["custom"] = new { Ok = true };
-                ev.User = new CronitorUser { Id = "u-before" };
+                ev.User = new CronitorUser
+                {
+                    Id = "u-before",
+                    Other = new Dictionary<string, string> { ["email"] = "other@example.com", ["plan"] = "pro" },
+                };
                 ev.Request = new CronitorRequest { Url = "https://example.com/a", Method = "GET" };
                 ev.Transaction = "tx-before";
                 ev.Fingerprint = new[] { "custom-fp" };
                 ev.Release = "rel-before";
                 ev.Environment = "env-before";
                 ev.Breadcrumbs.Add(new CronitorBreadcrumb("from-before-send"));
+                ((List<string>)ev.Extra["items"]!).Add("before");
                 return ev;
             };
         });
 
+        harness.Client.SetExtra("items", new List<string> { "seed" });
         Assert.Null(harness.Client.CaptureException(new ArgumentException("dropped")));
         var keptId = harness.Client.CaptureException(new InvalidOperationException("kept"));
         Assert.NotNull(keptId);
+        Assert.NotNull(harness.Client.CaptureMessage("second-kept"));
 
-        var sent = harness.Event();
+        var sentEnvelopes = harness.Envelopes();
+        Assert.Equal(2, sentEnvelopes.Count);
+        var sent = sentEnvelopes[0].Event;
         Assert.Equal("warning", sent.GetProperty("level").GetString());
         Assert.Equal("true", sent.GetProperty("tags").GetProperty("modified").GetString());
         Assert.Equal(99, sent.GetProperty("extra").GetProperty("added").GetInt32());
+        Assert.Equal(new[] { "seed", "before" }, sentEnvelopes[1].Event.GetProperty("extra").GetProperty("items").EnumerateArray().Select(e => e.GetString()));
         Assert.True(sent.GetProperty("contexts").GetProperty("custom").GetProperty("Ok").GetBoolean());
-        Assert.Equal("u-before", sent.GetProperty("user").GetProperty("id").GetString());
+        var sentUser = sent.GetProperty("user");
+        Assert.Equal("u-before", sentUser.GetProperty("id").GetString());
+        Assert.False(sentUser.TryGetProperty("email", out _));
+        Assert.Equal("other@example.com", sentUser.GetProperty("other").GetProperty("email").GetString());
+        Assert.Equal("pro", sentUser.GetProperty("other").GetProperty("plan").GetString());
         Assert.Equal("https://example.com/a", sent.GetProperty("request").GetProperty("url").GetString());
         Assert.Equal("tx-before", sent.GetProperty("transaction").GetString());
         Assert.Equal("custom-fp", Assert.Single(sent.GetProperty("fingerprint").EnumerateArray()).GetString());
@@ -274,10 +289,14 @@ public class ErrorCaptureCoreTests
             {
                 ev.Tags["corrupted"] = "yes";
                 ev.Level = CaptureLevel.Fatal;
+                ((IDictionary<string, string>)ev.Contexts["tenant"]!)["id"] = "mutated";
+                ((IDictionary<string, object?>)ev.Extra["nested"]!)["flag"] = "mutated";
                 throw new InvalidOperationException("callback failed");
             };
         });
 
+        throwing.Client.SetContext("tenant", new Dictionary<string, string> { ["id"] = "original" });
+        throwing.Client.SetExtra("nested", new Dictionary<string, object?> { ["flag"] = "original" });
         Assert.NotNull(throwing.Client.CaptureMessage("first"));
         Assert.NotNull(throwing.Client.CaptureMessage("second"));
 
@@ -287,6 +306,8 @@ public class ErrorCaptureCoreTests
         {
             Assert.Equal("info", e.Event.GetProperty("level").GetString());
             Assert.False(e.Event.GetProperty("tags").TryGetProperty("corrupted", out _));
+            Assert.Equal("original", e.Event.GetProperty("contexts").GetProperty("tenant").GetProperty("id").GetString());
+            Assert.Equal("original", e.Event.GetProperty("extra").GetProperty("nested").GetProperty("flag").GetString());
         });
         var warning = Assert.Single(throwing.Log.Entries);
         Assert.Equal(LogLevel.Warning, warning.Level);
@@ -445,6 +466,201 @@ public class ErrorCaptureCoreTests
         Assert.False(req.TryGetProperty("cookies", out _));
         Assert.False(req.TryGetProperty("headers", out _));
         Assert.Equal(30, parsed.GetProperty("exception").GetProperty("values")[0].GetProperty("stacktrace").GetProperty("frames").GetArrayLength());
+    }
+
+    [Fact]
+    public void Concurrent_captures_of_the_same_exception_send_at_most_once()
+    {
+        using var harness = new CaptureHarness();
+        const int iterations = 200;
+        const int threads = 8;
+
+        for (var i = 0; i < iterations; i++)
+        {
+            var shared = new InvalidOperationException($"shared-{i}");
+            var ids = new string?[threads];
+            using var barrier = new Barrier(threads);
+            var workers = Enumerable.Range(0, threads).Select(index => new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                ids[index] = harness.Client.CaptureException(shared);
+            })).ToList();
+
+            workers.ForEach(w => w.Start());
+            workers.ForEach(w => w.Join());
+
+            Assert.Single(ids, id => id is not null);
+        }
+
+        Assert.Equal(iterations, harness.Envelopes().Count);
+    }
+
+    [Fact]
+    public void Envelope_trimming_drops_request_env_exception_data_and_contexts_before_cutting_frames()
+    {
+        var ev = new Dictionary<string, object?>
+        {
+            ["extra"] = new Dictionary<string, object?>(),
+            ["request"] = new Dictionary<string, object?>
+            {
+                ["url"] = "https://example.com/orders",
+                ["env"] = new Dictionary<string, object?> { ["BIG"] = new string('e', 500_000) },
+            },
+            ["contexts"] = new Dictionary<string, object?>
+            {
+                ["runtime"] = new Dictionary<string, object?> { ["name"] = ".NET" },
+                ["os"] = new Dictionary<string, object?> { ["name"] = "Linux" },
+                ["app"] = new Dictionary<string, object?> { ["app_name"] = "demo" },
+                ["cart"] = new Dictionary<string, object?> { ["blob"] = new string('c', 950_000) },
+            },
+            ["exception"] = new Dictionary<string, object?>
+            {
+                ["values"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["mechanism"] = new Dictionary<string, object?>
+                        {
+                            ["type"] = "generic",
+                            ["handled"] = true,
+                            ["data"] = new Dictionary<string, object?> { ["blob"] = new string('d', 500_000) },
+                        },
+                        ["stacktrace"] = new Dictionary<string, object?>
+                        {
+                            ["frames"] = Enumerable.Range(0, 30)
+                                .Select(i => (object?)new Dictionary<string, object?> { ["function"] = $"F{i}" })
+                                .ToList(),
+                        },
+                    },
+                },
+            },
+        };
+
+        var bytes = Envelope.EventBytes(ev);
+        var parsed = JsonDocument.Parse(bytes).RootElement;
+
+        Assert.InRange(bytes.Length, 1, Envelope.MaxEventBytes);
+        Assert.False(parsed.GetProperty("request").TryGetProperty("env", out _));
+        Assert.False(parsed.GetProperty("exception").GetProperty("values")[0].GetProperty("mechanism").TryGetProperty("data", out _));
+        var contexts = parsed.GetProperty("contexts");
+        Assert.True(contexts.TryGetProperty("runtime", out _));
+        Assert.True(contexts.TryGetProperty("os", out _));
+        Assert.True(contexts.TryGetProperty("app", out _));
+        Assert.False(contexts.TryGetProperty("cart", out _));
+        Assert.Equal(30, parsed.GetProperty("exception").GetProperty("values")[0].GetProperty("stacktrace").GetProperty("frames").GetArrayLength());
+        var trimmed = parsed.GetProperty("extra").GetProperty("_trimmed").GetString()!;
+        Assert.Contains("request details dropped", trimmed);
+        Assert.Contains("exception data dropped", trimmed);
+        Assert.Contains("custom contexts dropped", trimmed);
+
+        using var harness = new CaptureHarness();
+        Exception BuildChain(int depth, Exception? inner)
+        {
+            var current = new InvalidOperationException($"layer {depth}", inner);
+            for (var i = 0; i < 120; i++)
+            {
+                current.Data[$"blob{i}"] = new string('x', 4000);
+            }
+
+            return current;
+        }
+
+        harness.Client.CaptureException(BuildChain(3, BuildChain(2, BuildChain(1, null))));
+
+        using (harness.Client.PushScope())
+        {
+            harness.Client.SetContext("cart", new Dictionary<string, object?>
+            {
+                ["rows"] = Enumerable.Range(0, 120).Select(_ => new string('中', 4000)).ToList(),
+            });
+            harness.Client.CaptureException(new InvalidOperationException("large-context"));
+        }
+
+        using (harness.Client.PushScope())
+        {
+            harness.Client.ConfigureScope(s => s.Request = new CronitorRequest
+            {
+                Url = "https://example.com/env",
+                Env = Enumerable.Range(0, 200).ToDictionary(i => $"VAR_{i}", _ => new string('中', 4000)),
+            });
+            harness.Client.CaptureException(new InvalidOperationException("large-env"));
+        }
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(3, envelopes.Count);
+        Assert.All(envelopes, envelope => Assert.InRange(envelope.PayloadBytes, 1, Envelope.MaxEventBytes));
+        Assert.Contains("request details dropped", envelopes[2].Event.GetProperty("extra").GetProperty("_trimmed").GetString());
+    }
+
+    [Fact]
+    public void Scope_dispose_handles_out_of_order_and_cross_flow_disposal()
+    {
+        using var harness = new CaptureHarness();
+
+        var outer = harness.Client.PushScope();
+        harness.Client.SetTag("where", "outer");
+        var inner = harness.Client.PushScope();
+        harness.Client.SetTag("where", "inner");
+
+        outer.Dispose();
+        inner.Dispose();
+
+        harness.Client.SetTag("after", "root-write");
+        string? seenOnFreshThread = null;
+        var fresh = new Thread(() =>
+            harness.Client.ConfigureScope(s => seenOnFreshThread = s.Tags.TryGetValue("after", out var v) ? v : null));
+        using (ExecutionContext.SuppressFlow())
+        {
+            fresh.Start();
+        }
+
+        fresh.Join();
+        harness.Client.CaptureMessage("after-out-of-order");
+
+        IDisposable? flowAHandle = null;
+        var flowA = new Thread(() =>
+        {
+            harness.Client.PushScope();
+            harness.Client.SetUser(new CronitorUser { Id = "alice" });
+            flowAHandle = harness.Client.PushScope();
+        });
+        using (ExecutionContext.SuppressFlow())
+        {
+            flowA.Start();
+        }
+
+        flowA.Join();
+
+        var flowB = new Thread(() =>
+        {
+            using (harness.Client.PushScope())
+            {
+                harness.Client.SetUser(new CronitorUser { Id = "bob" });
+                flowAHandle!.Dispose();
+                harness.Client.CaptureMessage("from-flow-b");
+            }
+        });
+        using (ExecutionContext.SuppressFlow())
+        {
+            flowB.Start();
+        }
+
+        flowB.Join();
+
+        var flowC = new Thread(() => harness.Client.CaptureMessage("from-flow-c"));
+        using (ExecutionContext.SuppressFlow())
+        {
+            flowC.Start();
+        }
+
+        flowC.Join();
+
+        var events = harness.Envelopes().Select(e => e.Event).ToList();
+        Assert.Equal(3, events.Count);
+        Assert.Equal("root-write", seenOnFreshThread);
+        Assert.False(events[0].GetProperty("tags").TryGetProperty("where", out _));
+        Assert.Equal("bob", events[1].GetProperty("user").GetProperty("id").GetString());
+        Assert.False(events[2].TryGetProperty("user", out _));
     }
 }
 

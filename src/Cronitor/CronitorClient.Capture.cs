@@ -13,17 +13,15 @@ public sealed partial class CronitorClient
     internal const string ManualMechanism = "generic";
     internal const string JobMechanism = "cronitor.job";
 
-    private static readonly object CapturedMarker = new();
-
 #if !NET8_0_OR_GREATER
     private static readonly object RngLock = new();
     private static readonly Random Rng = new();
 #endif
 
     // Exceptions already seen by this client so the same instance is captured at most once.
-    private readonly ConditionalWeakTable<Exception, object> _captured = new();
+    private readonly ConditionalWeakTable<Exception, CaptureClaim> _captured = new();
     private readonly AsyncLocal<JobContext?> _currentJob = new();
-    private readonly AsyncLocal<CronitorScope?> _currentScope = new();
+    private readonly AsyncLocal<ScopeNode?> _currentScope = new();
 
     private int _reportedInvalidSampleRate;
     private int _reportedBeforeSendFailure;
@@ -37,7 +35,7 @@ public sealed partial class CronitorClient
     /// </summary>
     public JobContext? CurrentJob => _currentJob.Value;
 
-    private CronitorScope ActiveScope => _currentScope.Value ?? _rootScope;
+    private CronitorScope ActiveScope => _currentScope.Value?.Scope ?? _rootScope;
 
     /// <summary>
     /// Configures the active <see cref="CronitorScope"/>. Without an active
@@ -63,8 +61,9 @@ public sealed partial class CronitorClient
     public IDisposable PushScope()
     {
         var previous = _currentScope.Value;
-        _currentScope.Value = (previous ?? _rootScope).Clone();
-        return new ScopePop(this, previous);
+        var node = new ScopeNode((previous?.Scope ?? _rootScope).Clone(), previous);
+        _currentScope.Value = node;
+        return new ScopePop(this, node);
     }
 
     /// <summary>Runs <paramref name="action"/> inside a pushed scope forked from the active scope.</summary>
@@ -185,13 +184,8 @@ public sealed partial class CronitorClient
                 return null;
             }
 
-            var claimed = false;
-            _captured.GetValue(exception, _ =>
-            {
-                claimed = true;
-                return CapturedMarker;
-            });
-            if (!claimed)
+            var claim = _captured.GetValue(exception, static _ => new CaptureClaim());
+            if (Interlocked.Exchange(ref claim.Claimed, 1) != 0)
             {
                 return null;
             }
@@ -333,23 +327,44 @@ public sealed partial class CronitorClient
 #endif
     }
 
+    private sealed class CaptureClaim
+    {
+        public int Claimed;
+    }
+
+    private sealed class ScopeNode
+    {
+        public ScopeNode(CronitorScope scope, ScopeNode? previous)
+        {
+            Scope = scope;
+            Previous = previous;
+        }
+
+        public CronitorScope Scope { get; }
+
+        public ScopeNode? Previous { get; }
+    }
+
     private sealed class ScopePop : IDisposable
     {
         private readonly CronitorClient _client;
-        private readonly CronitorScope? _previous;
-        private int _disposed;
+        private readonly ScopeNode _node;
 
-        public ScopePop(CronitorClient client, CronitorScope? previous)
+        public ScopePop(CronitorClient client, ScopeNode node)
         {
             _client = client;
-            _previous = previous;
+            _node = node;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            for (var current = _client._currentScope.Value; current is not null; current = current.Previous)
             {
-                _client._currentScope.Value = _previous;
+                if (ReferenceEquals(current, _node))
+                {
+                    _client._currentScope.Value = _node.Previous;
+                    return;
+                }
             }
         }
     }

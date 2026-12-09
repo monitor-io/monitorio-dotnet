@@ -18,8 +18,9 @@ internal static class Envelope
     /// <summary>
     /// The event as JSON. An event over <see cref="MaxEventBytes"/> loses, until it fits: the
     /// source context of every frame, then <c>extra</c>, then <c>breadcrumbs</c>, then request
-    /// data/cookies/headers, then all but the last <see cref="TrimmedFrames"/> frames of each
-    /// exception. <c>extra._trimmed</c> says what was dropped. The event passed in is changed.
+    /// data/cookies/headers/env, then exception mechanism data, then custom contexts, then all
+    /// contexts, then all but the last <see cref="TrimmedFrames"/> frames of each exception.
+    /// <c>extra._trimmed</c> says what was dropped. The event passed in is changed.
     /// </summary>
     public static byte[] EventBytes(Dictionary<string, object?> built)
     {
@@ -96,6 +97,9 @@ internal static class Envelope
         ("extra dropped", DropExtra),
         ("breadcrumbs dropped", DropBreadcrumbs),
         ("request details dropped", DropRequestDetails),
+        ("exception data dropped", DropExceptionData),
+        ("custom contexts dropped", DropCustomContexts),
+        ("contexts dropped", DropContexts),
         ($"frames cut to the last {TrimmedFrames} per exception", KeepLastFrames),
     };
 
@@ -168,6 +172,7 @@ internal static class Envelope
         dropped |= map.Remove("data");
         dropped |= map.Remove("cookies");
         dropped |= map.Remove("headers");
+        dropped |= map.Remove("env");
         if (map.Count == 0)
         {
             built.Remove("request");
@@ -175,6 +180,66 @@ internal static class Envelope
 
         return dropped;
     }
+
+    private static bool DropExceptionData(Dictionary<string, object?> built)
+    {
+        var dropped = false;
+        if (built.TryGetValue("exception", out var exception)
+            && exception is Dictionary<string, object?> container
+            && container.TryGetValue("values", out var values)
+            && values is List<object?> list)
+        {
+            foreach (var value in list)
+            {
+                if (value is Dictionary<string, object?> entry
+                    && entry.TryGetValue("mechanism", out var mechanism)
+                    && mechanism is Dictionary<string, object?> mech)
+                {
+                    dropped |= mech.Remove("data");
+                }
+            }
+        }
+
+        return dropped;
+    }
+
+    private static bool DropCustomContexts(Dictionary<string, object?> built)
+    {
+        if (!built.TryGetValue("contexts", out var contexts) || contexts is not Dictionary<string, object?> map)
+        {
+            return false;
+        }
+
+        List<string>? toRemove = null;
+        foreach (var key in map.Keys)
+        {
+            if (key != "runtime" && key != "os" && key != "app")
+            {
+                toRemove ??= new List<string>();
+                toRemove.Add(key);
+            }
+        }
+
+        if (toRemove is null)
+        {
+            return false;
+        }
+
+        foreach (var key in toRemove)
+        {
+            map.Remove(key);
+        }
+
+        if (map.Count == 0)
+        {
+            built.Remove("contexts");
+        }
+
+        return true;
+    }
+
+    private static bool DropContexts(Dictionary<string, object?> built) =>
+        built.Remove("contexts");
 
     private static bool KeepLastFrames(Dictionary<string, object?> built)
     {

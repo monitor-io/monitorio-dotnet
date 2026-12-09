@@ -542,35 +542,10 @@ internal static class EventBuilder
             map["ip_address"] = Cut(user.IpAddress!, MaxFieldLength);
         }
 
-        if (user.OtherOrNull is { } other)
+        var other = SerializeStringMap(user.OtherOrNull, MaxTags, MaxTagKeyLength, MaxTagValueLength);
+        if (other is not null)
         {
-            try
-            {
-                var added = 0;
-                foreach (var entry in other)
-                {
-                    if (added >= MaxTags)
-                    {
-                        break;
-                    }
-
-                    if (string.IsNullOrEmpty(entry.Key) || entry.Value is null)
-                    {
-                        continue;
-                    }
-
-                    var key = Cut(entry.Key, MaxTagKeyLength);
-                    if (!map.ContainsKey(key))
-                    {
-                        map[key] = Cut(entry.Value, MaxTagValueLength);
-                        added++;
-                    }
-                }
-            }
-            catch (Exception)
-            {
-                // Keep entries read before enumeration failed.
-            }
+            map["other"] = other;
         }
 
         return map.Count == 0 ? null : map;
