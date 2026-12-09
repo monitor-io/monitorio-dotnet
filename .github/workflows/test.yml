@@ -133,8 +133,16 @@ jobs:
             lib/net8.0/Cronitor.dll lib/net8.0/Cronitor.xml; do
             grep -qxF "${file}" out/contents.txt || { echo "::error::${file} is missing from ${package}"; exit 1; }
           done
+          symbols=$(ls out/Cronitor.Sdk.*.snupkg)
+          unzip -Z1 "${symbols}" > out/symbols.txt
+          cat out/symbols.txt
+          for file in lib/netstandard2.0/Cronitor.pdb lib/net8.0/Cronitor.pdb; do
+            grep -qxF "${file}" out/symbols.txt || { echo "::error::${file} is missing from ${symbols}"; exit 1; }
+          done
       - name: Upload package
         uses: actions/upload-artifact@v7
         with:
           name: nupkg
-          path: out/*.nupkg
+          path: |
+            out/*.nupkg
+            out/*.snupkg
