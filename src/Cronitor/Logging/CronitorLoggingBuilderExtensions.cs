@@ -70,6 +70,25 @@ public static class CronitorLoggingBuilderExtensions
         AddDefaultFilter(services);
     }
 
+    internal static void AddIgnoredBreadcrumbCategory(IServiceCollection services, string categoryPrefix)
+    {
+        if (services is null || string.IsNullOrEmpty(categoryPrefix))
+        {
+            return;
+        }
+
+        for (var i = 0; i < services.Count; i++)
+        {
+            if (services[i].ImplementationInstance is CronitorIgnoredBreadcrumbCategory existing
+                && string.Equals(existing.CategoryPrefix, categoryPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        services.AddSingleton(new CronitorIgnoredBreadcrumbCategory(categoryPrefix));
+    }
+
     private static void ReplaceProviderRegistration(
         IServiceCollection services,
         Action<CronitorLoggingOptions>? configure)
@@ -109,6 +128,11 @@ public static class CronitorLoggingBuilderExtensions
     private static CronitorLoggerProvider CreateProvider(IServiceProvider services)
     {
         var options = new CronitorLoggingOptions();
+        foreach (var ignored in services.GetServices<CronitorIgnoredBreadcrumbCategory>())
+        {
+            options.IgnoreBreadcrumbCategory(ignored.CategoryPrefix);
+        }
+
         foreach (var configurator in services.GetServices<CronitorLoggingOptionsConfigurator>())
         {
             configurator.Configure(options);
@@ -117,6 +141,13 @@ public static class CronitorLoggingBuilderExtensions
         var client = services.GetRequiredService<CronitorClient>();
         client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
         return new CronitorLoggerProvider(client, options);
+    }
+
+    private sealed class CronitorIgnoredBreadcrumbCategory
+    {
+        public CronitorIgnoredBreadcrumbCategory(string categoryPrefix) => CategoryPrefix = categoryPrefix;
+
+        public string CategoryPrefix { get; }
     }
 
     private sealed class CronitorLoggingOptionsConfigurator

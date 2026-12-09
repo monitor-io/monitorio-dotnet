@@ -321,6 +321,44 @@ public class LoggingTests
     }
 
     [Fact]
+    public void IgnoredBreadcrumbCategoriesSkipBreadcrumbsButStillCaptureEvents()
+    {
+        using var harness = new CaptureHarness();
+        var options = new CronitorLoggingOptions();
+        options.IgnoreBreadcrumbCategory("Microsoft.AspNetCore.Hosting.Diagnostics");
+        options.IgnoreBreadcrumbCategory("Microsoft.AspNetCore.Server.Kestrel");
+
+        using var provider = new CronitorLoggerProvider(harness.Client, options);
+        using var factory = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(provider));
+
+        var hostingLogger = factory.CreateLogger("Microsoft.AspNetCore.Hosting.Diagnostics");
+        var kestrelLogger = factory.CreateLogger("Microsoft.AspNetCore.Server.Kestrel");
+        var kestrelSubLogger = factory.CreateLogger("Microsoft.AspNetCore.Server.Kestrel.Connections");
+        var otherKestrelLogger = factory.CreateLogger("Microsoft.AspNetCore.Server.KestrelCustom");
+
+        Assert.False(hostingLogger.IsEnabled(LogLevel.Information));
+        Assert.True(hostingLogger.IsEnabled(LogLevel.Error));
+        Assert.False(kestrelLogger.IsEnabled(LogLevel.Information));
+        Assert.True(kestrelSubLogger.IsEnabled(LogLevel.Error));
+        Assert.True(otherKestrelLogger.IsEnabled(LogLevel.Information));
+
+        hostingLogger.LogInformation("Request starting /alice?secret=123");
+        kestrelLogger.LogError("Kestrel connection failure");
+        kestrelSubLogger.LogError("Kestrel sub-category failure");
+        otherKestrelLogger.LogInformation("Allowed custom breadcrumb");
+        harness.Client.CaptureMessage("marker");
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(3, envelopes.Count);
+        Assert.Equal("Microsoft.AspNetCore.Server.Kestrel", envelopes[0].Event.GetProperty("logger").GetString());
+        Assert.Equal("Microsoft.AspNetCore.Server.Kestrel.Connections", envelopes[1].Event.GetProperty("logger").GetString());
+
+        var markerCrumbs = envelopes[2].Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        var crumb = Assert.Single(markerCrumbs);
+        Assert.Equal("Allowed custom breadcrumb", crumb.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public void BeginScopeSupportsStringDictionariesAndSurvivesThrowingScopes()
     {
         using var harness = new CaptureHarness();

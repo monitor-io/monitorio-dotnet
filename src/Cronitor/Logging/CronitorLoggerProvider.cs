@@ -20,6 +20,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
     private readonly CronitorClient _client;
     private readonly CronitorLoggingOptions _options;
+    private readonly string[] _ignoredBreadcrumbCategories;
     private readonly ConcurrentDictionary<string, ILogger> _loggers = new(StringComparer.Ordinal);
     private readonly LoggerExternalScopeProvider _fallbackScopeProvider = new();
 
@@ -31,6 +32,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _options = options ?? new CronitorLoggingOptions();
+        _ignoredBreadcrumbCategories = CopyCategories(_options.IgnoredBreadcrumbCategories);
     }
 
     internal CronitorClient Client => _client;
@@ -49,7 +51,9 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             return NullLogger.Instance;
         }
 
-        return _loggers.GetOrAdd(categoryName ?? string.Empty, name => new CronitorLogger(this, name));
+        return _loggers.GetOrAdd(
+            categoryName ?? string.Empty,
+            name => new CronitorLogger(this, name, IsBreadcrumbIgnoredCategory(name)));
     }
 
     /// <inheritdoc />
@@ -63,20 +67,61 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         _loggers.Clear();
     }
 
+    private static string[] CopyCategories(IReadOnlyList<string>? categories)
+    {
+        if (categories is null || categories.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var copy = new string[categories.Count];
+        for (var i = 0; i < categories.Count; i++)
+        {
+            copy[i] = categories[i];
+        }
+
+        return copy;
+    }
+
     private static bool IsIgnoredCategory(string? categoryName) =>
+        MatchesCategoryPrefix(categoryName, "Cronitor");
+
+    private bool IsBreadcrumbIgnoredCategory(string? categoryName)
+    {
+        if (string.IsNullOrEmpty(categoryName) || _ignoredBreadcrumbCategories.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < _ignoredBreadcrumbCategories.Length; i++)
+        {
+            if (MatchesCategoryPrefix(categoryName, _ignoredBreadcrumbCategories[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesCategoryPrefix(string? categoryName, string prefix) =>
         !string.IsNullOrEmpty(categoryName)
-        && (string.Equals(categoryName, "Cronitor", StringComparison.Ordinal)
-            || categoryName!.StartsWith("Cronitor.", StringComparison.Ordinal));
+        && (string.Equals(categoryName, prefix, StringComparison.Ordinal)
+            || (categoryName!.Length > prefix.Length
+                && categoryName.StartsWith(prefix, StringComparison.Ordinal)
+                && categoryName[prefix.Length] == '.'));
 
     private sealed class CronitorLogger : ILogger
     {
         private readonly CronitorLoggerProvider _provider;
         private readonly string _categoryName;
+        private readonly bool _ignoreBreadcrumbs;
 
-        public CronitorLogger(CronitorLoggerProvider provider, string categoryName)
+        public CronitorLogger(CronitorLoggerProvider provider, string categoryName, bool ignoreBreadcrumbs)
         {
             _provider = provider;
             _categoryName = categoryName;
+            _ignoreBreadcrumbs = ignoreBreadcrumbs;
         }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull =>
@@ -145,6 +190,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
         private bool ShouldAddBreadcrumb(LogLevel logLevel)
         {
+            if (_ignoreBreadcrumbs)
+            {
+                return false;
+            }
+
             var minimum = _provider.Options.MinimumBreadcrumbLevel;
             return logLevel != LogLevel.None && minimum != LogLevel.None && logLevel >= minimum;
         }

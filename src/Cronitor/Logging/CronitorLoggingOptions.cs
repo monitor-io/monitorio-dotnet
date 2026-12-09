@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
 
 namespace Cronitor;
@@ -8,6 +10,8 @@ namespace Cronitor;
 /// </summary>
 public sealed class CronitorLoggingOptions
 {
+    private List<string>? _ignoredBreadcrumbCategories;
+
     /// <summary>
     /// Minimum <see cref="LogLevel"/> captured as an error or message event. Defaults to
     /// <see cref="LogLevel.Error"/>. Set to <see cref="LogLevel.None"/> to disable log events.
@@ -25,4 +29,25 @@ public sealed class CronitorLoggingOptions
     /// captured as message events. Defaults to <c>true</c>.
     /// </summary>
     public bool CaptureMessagesWithoutException { get; set; } = true;
+
+    internal IReadOnlyList<string>? IgnoredBreadcrumbCategories => _ignoredBreadcrumbCategories;
+
+    internal void IgnoreBreadcrumbCategory(string categoryPrefix)
+    {
+        if (string.IsNullOrEmpty(categoryPrefix))
+        {
+            return;
+        }
+
+        _ignoredBreadcrumbCategories ??= new List<string>();
+        for (var i = 0; i < _ignoredBreadcrumbCategories.Count; i++)
+        {
+            if (string.Equals(_ignoredBreadcrumbCategories[i], categoryPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        _ignoredBreadcrumbCategories.Add(categoryPrefix);
+    }
 }

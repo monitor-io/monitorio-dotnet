@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Security.Claims;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
@@ -57,7 +59,11 @@ internal sealed class CronitorMiddleware
 
         var method = context.Request.Method;
         var pathBase = context.Request.PathBase.Value ?? string.Empty;
-        var displayPath = BuildDisplayPath(pathBase, context.Request.Path.Value);
+        var incomingExceptionPath = GetExceptionFeature(context)?.Path;
+        var requestPath = !string.IsNullOrEmpty(incomingExceptionPath)
+            ? incomingExceptionPath
+            : context.Request.Path.Value;
+        var displayPath = BuildDisplayPath(pathBase, requestPath);
         var url = BuildUrl(context.Request.Scheme, context.Request.Host, displayPath);
         var rawQuery = context.Request.QueryString.Value;
 
@@ -88,7 +94,7 @@ internal sealed class CronitorMiddleware
             {
                 await _next(context).ConfigureAwait(false);
 
-                var exceptionFeature = context.Features.Get<IExceptionHandlerFeature>();
+                var exceptionFeature = GetExceptionFeature(context);
                 if (exceptionFeature?.Error is { } featureError)
                 {
                     TryCaptureUnhandled(featureError, context, _client, _options);
@@ -192,8 +198,10 @@ internal sealed class CronitorMiddleware
         }
 
         var sendDefaultPii = _client!.Options.SendDefaultPii;
-        var exceptionFeature = context.Features.Get<IExceptionHandlerFeature>();
-        var endpoint = exceptionFeature?.Endpoint ?? context.GetEndpoint();
+        var exceptionFeature = GetExceptionFeature(context);
+        var endpoint = exceptionFeature is not null
+            ? exceptionFeature.Endpoint
+            : context.GetEndpoint();
 
         if (scope.Request is null)
         {
@@ -202,7 +210,7 @@ internal sealed class CronitorMiddleware
 
         if (string.IsNullOrEmpty(scope.Transaction))
         {
-            scope.Transaction = BuildTransaction(state, endpoint, exceptionFeature);
+            scope.Transaction = BuildTransaction(context, state, endpoint, exceptionFeature);
         }
 
         if (endpoint?.Metadata.GetMetadata<ControllerActionDescriptor>() is { } descriptor)
@@ -288,27 +296,265 @@ internal sealed class CronitorMiddleware
     }
 
     private static string BuildTransaction(
+        HttpContext context,
         RequestScopeState state,
         Endpoint? endpoint,
         IExceptionHandlerFeature? exceptionFeature)
     {
+        var pathBase = ResolvePathBase(context, state, exceptionFeature);
+
         if (endpoint is RouteEndpoint routeEndpoint
             && !string.IsNullOrEmpty(routeEndpoint.RoutePattern.RawText))
         {
             var pattern = routeEndpoint.RoutePattern.RawText!;
+            if (endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } descriptor
+                && HasConventionalRouteParameters(routeEndpoint.RoutePattern))
+            {
+                var routeValues = exceptionFeature?.RouteValues ?? context.Request.RouteValues;
+                pattern = SubstituteConventionalRouteValues(pattern, routeValues, descriptor);
+            }
+
             if (!pattern.StartsWith('/'))
             {
                 pattern = "/" + pattern;
             }
 
-            var fullPattern = state.PathBase.Length > 0 ? state.PathBase + pattern : pattern;
+            var fullPattern = pathBase.Length > 0 ? pathBase + pattern : pattern;
             return $"{state.Method} {fullPattern}";
         }
 
         var fallbackPath = !string.IsNullOrEmpty(exceptionFeature?.Path)
-            ? exceptionFeature!.Path
+            ? BuildDisplayPath(pathBase, exceptionFeature!.Path)
             : state.DisplayPath;
         return $"{state.Method} {fallbackPath}";
+    }
+
+    private static IExceptionHandlerFeature? GetExceptionFeature(HttpContext context) =>
+        context.Features.Get<IExceptionHandlerPathFeature>()
+        ?? context.Features.Get<IExceptionHandlerFeature>();
+
+    private static string ResolvePathBase(
+        HttpContext context,
+        RequestScopeState state,
+        IExceptionHandlerFeature? exceptionFeature)
+    {
+        var currentPathBase = context.Request.PathBase.Value;
+        if (!string.IsNullOrEmpty(currentPathBase))
+        {
+            return currentPathBase!;
+        }
+
+        if (state.PathBase.Length > 0)
+        {
+            return state.PathBase;
+        }
+
+        if (exceptionFeature is not null
+            && TryExtractPathBase(state.DisplayPath, exceptionFeature.Path, out var inferred))
+        {
+            return inferred;
+        }
+
+        return string.Empty;
+    }
+
+    private static bool TryExtractPathBase(string fullPath, string? relativePath, out string pathBase)
+    {
+        pathBase = string.Empty;
+        if (string.IsNullOrEmpty(fullPath))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(relativePath))
+        {
+            if (fullPath.Length > 1 && fullPath[0] == '/')
+            {
+                pathBase = fullPath;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (fullPath.Length > relativePath!.Length
+            && fullPath.EndsWith(relativePath, StringComparison.OrdinalIgnoreCase))
+        {
+            var prefixLength = fullPath.Length - relativePath.Length;
+            if (relativePath[0] == '/' || fullPath[prefixLength - 1] == '/')
+            {
+                pathBase = fullPath.Substring(0, prefixLength).TrimEnd('/');
+                return pathBase.Length > 0;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasConventionalRouteParameters(RoutePattern routePattern)
+    {
+        var parameters = routePattern.Parameters;
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            var name = parameters[i].Name;
+            if (string.Equals(name, "controller", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "action", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "area", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string SubstituteConventionalRouteValues(
+        string pattern,
+        RouteValueDictionary? routeValues,
+        ControllerActionDescriptor descriptor)
+    {
+        var area = GetRouteValue(routeValues, descriptor, "area");
+        var controller = GetRouteValue(routeValues, descriptor, "controller", descriptor.ControllerName);
+        var action = GetRouteValue(routeValues, descriptor, "action", descriptor.ActionName);
+
+        var sb = new StringBuilder(pattern.Length);
+        var i = 0;
+        while (i < pattern.Length)
+        {
+            if (pattern[i] != '{')
+            {
+                sb.Append(pattern[i]);
+                i++;
+                continue;
+            }
+
+            if (i + 1 < pattern.Length && pattern[i + 1] == '{')
+            {
+                sb.Append("{{");
+                i += 2;
+                continue;
+            }
+
+            var end = FindClosingBrace(pattern, i);
+            if (end < 0)
+            {
+                sb.Append(pattern, i, pattern.Length - i);
+                break;
+            }
+
+            var nameStart = i + 1;
+            while (nameStart < end && pattern[nameStart] == '*')
+            {
+                nameStart++;
+            }
+
+            var nameEnd = nameStart;
+            while (nameEnd < end
+                   && pattern[nameEnd] != ':'
+                   && pattern[nameEnd] != '='
+                   && pattern[nameEnd] != '?')
+            {
+                nameEnd++;
+            }
+
+            var paramName = pattern.Substring(nameStart, nameEnd - nameStart);
+            string? replacement;
+            var isConventionalParam = true;
+            if (string.Equals(paramName, "area", StringComparison.OrdinalIgnoreCase))
+            {
+                replacement = area;
+            }
+            else if (string.Equals(paramName, "controller", StringComparison.OrdinalIgnoreCase))
+            {
+                replacement = controller;
+            }
+            else if (string.Equals(paramName, "action", StringComparison.OrdinalIgnoreCase))
+            {
+                replacement = action;
+            }
+            else
+            {
+                isConventionalParam = false;
+                replacement = null;
+            }
+
+            if (isConventionalParam && !string.IsNullOrEmpty(replacement))
+            {
+                sb.Append(replacement);
+                i = end + 1;
+            }
+            else if (isConventionalParam
+                     && end > i + 1
+                     && pattern[end - 1] == '?'
+                     && (i == 0 || pattern[i - 1] == '/')
+                     && (end + 1 == pattern.Length || pattern[end + 1] == '/'))
+            {
+                if (end + 1 < pattern.Length && pattern[end + 1] == '/')
+                {
+                    i = end + 2;
+                }
+                else
+                {
+                    if (sb.Length > 0 && sb[sb.Length - 1] == '/')
+                    {
+                        sb.Length--;
+                    }
+
+                    i = end + 1;
+                }
+            }
+            else
+            {
+                sb.Append(pattern, i, end - i + 1);
+                i = end + 1;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string? GetRouteValue(
+        RouteValueDictionary? routeValues,
+        ControllerActionDescriptor descriptor,
+        string key,
+        string? fallback = null)
+    {
+        if (routeValues is not null
+            && routeValues.TryGetValue(key, out var rawValue)
+            && rawValue?.ToString() is { Length: > 0 } value)
+        {
+            return value;
+        }
+
+        if (descriptor.RouteValues.TryGetValue(key, out var descriptorValue)
+            && !string.IsNullOrEmpty(descriptorValue))
+        {
+            return descriptorValue;
+        }
+
+        return string.IsNullOrEmpty(fallback) ? null : fallback;
+    }
+
+    private static int FindClosingBrace(string pattern, int openBraceIndex)
+    {
+        var depth = 0;
+        for (var i = openBraceIndex; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '{')
+            {
+                depth++;
+            }
+            else if (pattern[i] == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
     }
 
     private static CronitorUser? BuildUser(HttpContext context, bool sendDefaultPii)
@@ -413,7 +659,13 @@ internal sealed class CronitorMiddleware
 
     private static string BuildDisplayPath(string pathBase, string? path)
     {
-        var combined = pathBase + (path ?? string.Empty);
+        if (string.IsNullOrEmpty(path))
+        {
+            return pathBase.Length == 0 ? "/" : pathBase;
+        }
+
+        var normalizedPath = path![0] == '/' ? path : "/" + path;
+        var combined = pathBase + normalizedPath;
         return combined.Length == 0 ? "/" : combined;
     }
 

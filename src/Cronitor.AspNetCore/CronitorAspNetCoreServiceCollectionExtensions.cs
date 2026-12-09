@@ -19,6 +19,8 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         "Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware";
     private const string HostingDiagnosticsCategory =
         "Microsoft.AspNetCore.Hosting.Diagnostics";
+    private const string KestrelCategory =
+        "Microsoft.AspNetCore.Server.Kestrel";
 
     /// <summary>
     /// Registers Cronitor ASP.NET Core integration, including an <see cref="IStartupFilter"/> that
@@ -44,6 +46,8 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             services.Configure(configure);
         }
 
+        CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostingDiagnosticsCategory);
+        CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, KestrelCategory);
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, CronitorAspNetCoreLogFilterSetup>());
         services.TryAddEnumerable(
@@ -88,7 +92,6 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         {
             options.AddFilter<CronitorLoggerProvider>(ExceptionHandlerMiddlewareCategory, LogLevel.None);
             options.AddFilter<CronitorLoggerProvider>(DeveloperExceptionPageMiddlewareCategory, LogLevel.None);
-            options.AddFilter<CronitorLoggerProvider>(HostingDiagnosticsCategory, LogLevel.None);
         }
     }
 }

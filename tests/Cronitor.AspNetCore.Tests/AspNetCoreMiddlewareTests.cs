@@ -22,6 +22,19 @@ public sealed class TestOrdersController : ControllerBase
         throw new InvalidOperationException($"mvc order {id} exploded");
 }
 
+public sealed class ConventionalHomeController : Controller
+{
+    public IActionResult Boom(int id) =>
+        throw new InvalidOperationException($"conventional {id}");
+}
+
+[Area("Admin")]
+public sealed class AreaAdminController : Controller
+{
+    public IActionResult Boom(int id) =>
+        throw new InvalidOperationException($"area {id}");
+}
+
 public class AspNetCoreMiddlewareTests
 {
     [Fact]
@@ -817,6 +830,168 @@ public class AspNetCoreMiddlewareTests
 
         var frames = ex.GetProperty("stacktrace").GetProperty("frames").EnumerateArray().ToList();
         Assert.DoesNotContain(frames, f => f.TryGetProperty("module", out var m) && IsSdkModule(m.GetString()));
+    }
+
+    [Fact]
+    public async Task HostingAndKestrelLogsDoNotLeakBreadcrumbsAcrossRequests()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b =>
+            {
+                b.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+                b.Logging.AddFilter<CronitorLoggerProvider>(null, LogLevel.Trace);
+            },
+            configureApp: web =>
+            {
+                web.MapGet("/alice", () => Results.Ok("alice"));
+                web.MapGet("/alice/fail", () => { throw new InvalidOperationException("alice boom"); });
+                web.MapGet("/bob/boom", () => { throw new InvalidOperationException("bob boom"); });
+            });
+
+        Assert.Equal(HttpStatusCode.OK, (await app.Http.GetAsync("/alice?reset_token=SECRET")).StatusCode);
+        Assert.Equal(HttpStatusCode.InternalServerError, (await app.Http.GetAsync("/alice/fail?reset_token=SECRET2")).StatusCode);
+        await WaitForEnvelopesAsync(app.Harness, 1);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await app.Http.GetAsync("/bob/boom")).StatusCode);
+        var envelopes = await WaitForEnvelopesAsync(app.Harness, 2);
+        Assert.Equal(2, envelopes.Count);
+
+        var bob = envelopes.Single(e =>
+            e.Exceptions.EnumerateArray().Last().GetProperty("value").GetString() == "bob boom");
+        var bobCrumbs = bob.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()
+            .Select(c => c.GetRawText())
+            .ToList();
+
+        Assert.DoesNotContain(bobCrumbs, c => c.Contains("/alice", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(bobCrumbs, c => c.Contains("SECRET", StringComparison.Ordinal));
+        Assert.DoesNotContain(bobCrumbs, c => c.Contains("Connection id", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DevelopmentBadHttpRequestIsNotCaptured()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            environmentName: "Development",
+            configureApp: web => web.MapGet("/q", (int id) => Results.Ok(id)));
+
+        using var response = await app.Http.GetAsync("/q?id=notanumber");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        await Task.Delay(250);
+        Assert.Empty(app.Harness.Envelopes());
+    }
+
+    [Fact]
+    public async Task ConventionalAndAreaMvcRoutesSubstituteRouteValuesInTransaction()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b => b.Services
+                .AddControllersWithViews()
+                .AddApplicationPart(typeof(ConventionalHomeController).Assembly),
+            configureApp: web =>
+            {
+                web.MapControllerRoute("areas", "{area:exists}/{controller=Home}/{action=Index}/{id?}");
+                web.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");
+            });
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await app.Http.GetAsync("/ConventionalHome/Boom/5")).StatusCode);
+        Assert.Equal(HttpStatusCode.InternalServerError, (await app.Http.GetAsync("/Admin/AreaAdmin/Boom/6")).StatusCode);
+
+        var envelopes = await WaitForEnvelopesAsync(app.Harness, 2);
+        Assert.Equal(2, envelopes.Count);
+        Assert.Equal("GET /ConventionalHome/Boom/{id?}", envelopes[0].Event.GetProperty("transaction").GetString());
+        Assert.Equal("ConventionalHome", envelopes[0].Tag("route.controller"));
+        Assert.Equal("Boom", envelopes[0].Tag("route.action"));
+
+        Assert.Equal("GET /Admin/AreaAdmin/Boom/{id?}", envelopes[1].Event.GetProperty("transaction").GetString());
+        Assert.Equal("AreaAdmin", envelopes[1].Tag("route.controller"));
+        Assert.Equal("Boom", envelopes[1].Tag("route.action"));
+    }
+
+    [Fact]
+    public async Task PathBasePreservedForExceptionHandlerFallbackAndReexecutedUrl()
+    {
+        await using (var app = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.UsePathBase("/api");
+                web.UseExceptionHandler("/error");
+                web.Use(async (ctx, next) =>
+                {
+                    if (ctx.Request.Path == "/raw")
+                    {
+                        throw new InvalidOperationException("raw boom");
+                    }
+
+                    await next();
+                });
+                web.Map("/error", () => Results.Text("handled", statusCode: 500));
+                web.MapGet("/orders/{id:int}", (int id) => { throw new InvalidOperationException($"order {id}"); });
+            }))
+        {
+            using var rawResponse = await app.Http.GetAsync("/api/raw");
+            Assert.Equal(HttpStatusCode.InternalServerError, rawResponse.StatusCode);
+
+            using var orderResponse = await app.Http.GetAsync("/api/orders/42");
+            Assert.Equal(HttpStatusCode.InternalServerError, orderResponse.StatusCode);
+
+            var envelopes = await WaitForEnvelopesAsync(app.Harness, 2);
+            Assert.Equal(2, envelopes.Count);
+
+            Assert.Equal("GET /api/raw", envelopes[0].Event.GetProperty("transaction").GetString());
+            Assert.EndsWith("/api/raw", envelopes[0].Event.GetProperty("request").GetProperty("url").GetString());
+
+            Assert.Equal("GET /api/orders/{id:int}", envelopes[1].Event.GetProperty("transaction").GetString());
+            Assert.EndsWith("/api/orders/42", envelopes[1].Event.GetProperty("request").GetProperty("url").GetString());
+        }
+
+        await using (var reexecApp = await KestrelTestApp.StartAsync(
+            addCronitorAspNetCore: false,
+            configureBuilder: b => b.Logging.AddFilter<CronitorLoggerProvider>(
+                "Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware",
+                LogLevel.None),
+            configureApp: web =>
+            {
+                web.UsePathBase("/api");
+                web.UseExceptionHandler("/error");
+                web.Use(async (ctx, next) =>
+                {
+                    if (ctx.Request.Path == "/reexec")
+                    {
+                        throw new InvalidOperationException("reexec boom");
+                    }
+
+                    await next();
+                });
+                web.UseCronitor();
+                web.Map("/error", () => Results.Text("handled", statusCode: 500));
+            }))
+        {
+            using var response = await reexecApp.Http.GetAsync("/api/reexec");
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+            var envelopes = await WaitForEnvelopesAsync(reexecApp.Harness, 1);
+            var ev = Assert.Single(envelopes).Event;
+            Assert.Equal("GET /api/reexec", ev.GetProperty("transaction").GetString());
+            Assert.EndsWith("/api/reexec", ev.GetProperty("request").GetProperty("url").GetString());
+        }
+    }
+
+    private static async Task<List<SentEnvelope>> WaitForEnvelopesAsync(CaptureHarness harness, int expectedCount)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            var current = harness.Envelopes();
+            if (current.Count >= expectedCount)
+            {
+                return current;
+            }
+
+            await Task.Delay(25);
+        }
+
+        return harness.Envelopes();
     }
 
     private static bool IsSdkModule(string? module) =>

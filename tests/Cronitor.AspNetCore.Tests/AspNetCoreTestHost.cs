@@ -45,6 +45,7 @@ internal sealed class KestrelTestApp : IAsyncDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddCronitor(harness.Client);
+        builder.Logging.AddCronitor();
         if (addCronitorAspNetCore)
         {
             builder.Services.AddCronitorAspNetCore(configureAspNetCore);
