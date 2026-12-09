@@ -197,6 +197,75 @@ public class ErrorCaptureCoreTests
     }
 
     [Fact]
+    public void Unobserved_task_exceptions_are_sent_as_the_exceptions_the_task_threw()
+    {
+        using var harness = new CaptureHarness();
+        harness.Client.Options.CaptureUnhandledExceptions = true;
+        var hooks = new GlobalHooks(harness.Client);
+
+        static Exception Thrown(Exception exception)
+        {
+            try
+            {
+                throw exception;
+            }
+            catch (Exception caught)
+            {
+                return caught;
+            }
+        }
+
+        void Unobserved(AggregateException wrapper) =>
+            hooks.OnUnobservedTaskException(this, new UnobservedTaskExceptionEventArgs(wrapper));
+
+        // The runtime hands over a wrapper whose text is the same for every task.
+        var failure = Thrown(new InvalidOperationException("order failed", new ArgumentException("bad id")));
+        var wrapper = new AggregateException("A Task's exception(s) were not observed.", failure);
+        Unobserved(wrapper);
+
+        // Nested wrappers are flattened: one event for each exception a task threw.
+        Unobserved(new AggregateException(Thrown(new TimeoutException("second")), new AggregateException(Thrown(new FormatException("third")))));
+
+        // The wrapper and what it held count as captured; a member captured earlier is not sent again.
+        Assert.Null(harness.Client.CaptureException(wrapper));
+        Assert.Null(harness.Client.CaptureException(failure));
+        var known = Thrown(new InvalidOperationException("known"));
+        Assert.NotNull(harness.Client.CaptureException(known));
+        Unobserved(new AggregateException(known, Thrown(new InvalidOperationException("fresh"))));
+
+        // A wrapper that holds nothing is sent as it is.
+        Unobserved(new AggregateException("empty"));
+
+        var envelopes = harness.Envelopes();
+        var sent = envelopes
+            .Select(e => string.Join(" <- ", e.Exceptions.EnumerateArray().Reverse().Select(v => $"{v.GetProperty("type").GetString()}: {v.GetProperty("value").GetString()}")))
+            .ToList();
+        Assert.Equal(
+            new[]
+            {
+                "System.InvalidOperationException: order failed <- System.ArgumentException: bad id",
+                "System.TimeoutException: second",
+                "System.FormatException: third",
+                "System.InvalidOperationException: known",
+                "System.InvalidOperationException: fresh",
+                "System.AggregateException: empty",
+            },
+            sent);
+
+        foreach (var index in new[] { 0, 1, 2, 4, 5 })
+        {
+            var primary = envelopes[index].Exceptions[envelopes[index].Exceptions.GetArrayLength() - 1];
+            Assert.Equal("UnobservedTaskException", primary.GetProperty("mechanism").GetProperty("type").GetString());
+            Assert.False(primary.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+            Assert.Equal("error", envelopes[index].Event.GetProperty("level").GetString());
+        }
+
+        // The primary exception has the frames of the throw, not of the finalizer thread.
+        var frames = envelopes[0].Exceptions[1].GetProperty("stacktrace").GetProperty("frames");
+        Assert.Contains("Thrown", frames[frames.GetArrayLength() - 1].GetProperty("function").GetString());
+    }
+
+    [Fact]
     public void BeforeSend_can_drop_or_modify_events_and_a_throwing_callback_sends_unchanged_and_logs_once()
     {
         using var harness = new CaptureHarness(o =>

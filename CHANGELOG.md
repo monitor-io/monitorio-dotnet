@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file.
 - Default `runtime`, `os` and `app` contexts on every error event.
 - Global exception hooks (`AppDomain.CurrentDomain.UnhandledException` with a 2-second flush and
   `TaskScheduler.UnobservedTaskException`) controlled by `CronitorOptions.CaptureUnhandledExceptions`.
+  An unobserved task exception is sent as the exception the task threw, one event for each when
+  the runtime's `AggregateException` holds several (at most 10), so its title and culprit are
+  those of the real error.
 - `CronitorOptions.BeforeSend` (`CronitorEvent`) to inspect, modify or drop events before delivery.
 - `CronitorOptions.SampleRate` (`0.0`–`1.0`) applied per event before `BeforeSend`.
 - `CronitorOptions.MaxBreadcrumbs`, `InAppInclude`, `InAppExclude` and `SendDefaultPii`.

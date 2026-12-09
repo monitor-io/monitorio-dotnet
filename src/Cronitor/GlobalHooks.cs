@@ -12,6 +12,9 @@ internal sealed class GlobalHooks : IDisposable
     internal const string UnhandledExceptionMechanism = "AppDomain.UnhandledException";
     internal const string UnobservedTaskExceptionMechanism = "UnobservedTaskException";
 
+    /// <summary>The most events sent for one unobserved <see cref="AggregateException"/>.</summary>
+    internal const int MaxUnobservedExceptions = 10;
+
     private static readonly object RegistryLock = new();
     private static GlobalHooks? Active;
 
@@ -101,17 +104,37 @@ internal sealed class GlobalHooks : IDisposable
                 return;
             }
 
-            _client.SendException(
-                e.Exception,
-                new CaptureOptions { Level = CaptureLevel.Error },
-                monitor: null,
-                environment: null,
-                UnobservedTaskExceptionMechanism,
-                handled: false);
+            // The runtime wraps what the task threw in an AggregateException that has the same
+            // text for every task and no stack of its own. As the primary exception it gives all
+            // these events one title and one culprit, so each exception it holds is sent instead.
+            var sent = 0;
+            foreach (var thrown in e.Exception.Flatten().InnerExceptions)
+            {
+                if (sent++ >= MaxUnobservedExceptions)
+                {
+                    break;
+                }
+
+                SendUnobserved(thrown);
+            }
+
+            if (sent == 0)
+            {
+                SendUnobserved(e.Exception);
+            }
         }
         catch (Exception)
         {
             // Never throw from a process-wide exception hook.
         }
     }
+
+    private void SendUnobserved(Exception exception) =>
+        _client.SendException(
+            exception,
+            new CaptureOptions { Level = CaptureLevel.Error },
+            monitor: null,
+            environment: null,
+            UnobservedTaskExceptionMechanism,
+            handled: false);
 }
