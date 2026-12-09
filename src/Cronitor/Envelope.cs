@@ -8,8 +8,12 @@ namespace Cronitor;
 /// <summary>Encodes an event as the body of a request to the ingest host.</summary>
 internal static class Envelope
 {
-    /// <summary>The server drops an event item over 1 MB; a larger event is trimmed to this.</summary>
-    public const int MaxEventBytes = 900 * 1024;
+    /// <summary>
+    /// An event over this many bytes of JSON is trimmed. The server puts the gzipped,
+    /// base64-encoded event into one queue message of 240 KiB and drops what does not fit while
+    /// still answering 200, and it stores at most 256 KiB of an event.
+    /// </summary>
+    public const int MaxEventBytes = 200 * 1024;
 
     public const int TrimmedFrames = 20;
 

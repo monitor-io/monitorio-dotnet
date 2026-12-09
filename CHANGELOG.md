@@ -21,6 +21,9 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- An error event over 200 KB of JSON is trimmed until it fits (it was 900 KB). The server answers
+  200 for a larger event but does not keep it: the event has to fit one 240 KiB queue message
+  after gzip and base64, and at most 256 KiB of it are stored.
 - Duplicate `Exception` instances and the exceptions they contain (inner exceptions and
   `AggregateException` members) are dropped across all capture paths (manual, jobs and hooks).
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
