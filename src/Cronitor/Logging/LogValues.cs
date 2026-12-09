@@ -1,0 +1,139 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace Cronitor;
+
+/// <summary>
+/// Turns a log parameter or scope value into something that is safe to send: strings, numbers,
+/// booleans, dates and collections of those are kept, and any other object is replaced by its
+/// <see cref="object.ToString"/> text, the same text the log message shows. No property of an
+/// application object is read, so a field that is not in the log line is not in the event.
+/// </summary>
+internal static class LogValues
+{
+    private const int MaxItems = ExtraSanitizer.MaxValues + 1;
+
+    public static object? Convert(object? value)
+    {
+        if (IsSimple(value))
+        {
+            return value;
+        }
+
+        try
+        {
+            return value switch
+            {
+                IDictionary map => Entries(map),
+                IEnumerable sequence when IsMaterialized(value!) => Items(sequence),
+                _ => Text(value!),
+            };
+        }
+        catch (Exception ex)
+        {
+            return Unreadable(ex);
+        }
+    }
+
+    /// <summary>Text of a converted value for a breadcrumb, with list items joined like the log message.</summary>
+    public static string? Format(object? converted)
+    {
+        try
+        {
+            return converted switch
+            {
+                null => null,
+                string text => text,
+                List<object?> items => string.Join(", ", items.ConvertAll(Format)),
+                _ => System.Convert.ToString(converted, CultureInfo.InvariantCulture),
+            };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSimple(object? value)
+    {
+        if (value is null or string or decimal or DateTime or DateTimeOffset or byte[] or Exception or Type)
+        {
+            return true;
+        }
+
+        var type = value.GetType();
+        return type.IsPrimitive || type.IsEnum;
+    }
+
+    // A collection that already holds its items. A lazy sequence is not enumerated: that would
+    // run application code a second time, after the logging framework formatted the message.
+    private static bool IsMaterialized(object value) =>
+        value is ICollection
+        || value.GetType().Namespace?.StartsWith("System.Collections", StringComparison.Ordinal) == true;
+
+    private static object? Item(object? value) => IsSimple(value) ? value : Text(value!);
+
+    private static List<object?> Items(IEnumerable sequence)
+    {
+        var result = new List<object?>();
+        try
+        {
+            foreach (var item in sequence)
+            {
+                if (result.Count >= MaxItems)
+                {
+                    break;
+                }
+
+                result.Add(Item(item));
+            }
+        }
+        catch (Exception ex)
+        {
+            result.Add(Unreadable(ex));
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, object?> Entries(IDictionary map)
+    {
+        var result = new Dictionary<string, object?>();
+        try
+        {
+            foreach (DictionaryEntry entry in map)
+            {
+                if (result.Count >= MaxItems)
+                {
+                    break;
+                }
+
+                result[entry.Key as string ?? Text(entry.Key)] = Item(entry.Value);
+            }
+        }
+        catch (Exception ex)
+        {
+            result[Unreadable(ex)] = true;
+        }
+
+        return result;
+    }
+
+    private static string Text(object value)
+    {
+        try
+        {
+            return value is IFormattable formattable
+                ? formattable.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty
+                : value.ToString() ?? string.Empty;
+        }
+        catch (Exception ex)
+        {
+            return Unreadable(ex);
+        }
+    }
+
+    private static string Unreadable(Exception exception) => $"<unreadable: {exception.GetType().Name}>";
+}

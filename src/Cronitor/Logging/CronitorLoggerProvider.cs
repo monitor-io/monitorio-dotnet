@@ -265,7 +265,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                         break;
                     }
 
-                    var text = FormatValue(entry.Value);
+                    var text = LogValues.Format(entry.Value);
                     if (text is not null)
                     {
                         data ??= new Dictionary<string, string>();
@@ -309,7 +309,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                                     if (!string.IsNullOrEmpty(pair.Key) && pair.Key != OriginalFormatKey)
                                     {
                                         state.Data ??= new Dictionary<string, object?>();
-                                        state.Data[pair.Key] = pair.Value;
+                                        state.Data[pair.Key] = LogValues.Convert(pair.Value);
                                     }
                                 }
                             }
@@ -439,10 +439,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                         continue;
                     }
 
+                    var value = LogValues.Convert(pair.Value);
                     properties ??= new List<KeyValuePair<string, object?>>();
-                    properties.Add(pair);
+                    properties.Add(new KeyValuePair<string, object?>(pair.Key, value));
                     paramValues ??= new List<object?>();
-                    paramValues.Add(pair.Value);
+                    paramValues.Add(value);
                 }
 
                 return;
@@ -464,10 +465,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                             continue;
                         }
 
+                        var value = LogValues.Convert(pair.Value);
                         properties ??= new List<KeyValuePair<string, object?>>();
-                        properties.Add(pair);
+                        properties.Add(new KeyValuePair<string, object?>(pair.Key, value));
                         paramValues ??= new List<object?>();
-                        paramValues.Add(pair.Value);
+                        paramValues.Add(value);
                     }
                 }
                 catch (Exception)
@@ -501,28 +503,6 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 {
                     // Keep structured values read before enumeration failed.
                 }
-            }
-        }
-
-        private static string? FormatValue(object? value)
-        {
-            if (value is null)
-            {
-                return null;
-            }
-
-            if (value is string text)
-            {
-                return text;
-            }
-
-            try
-            {
-                return Convert.ToString(value, CultureInfo.InvariantCulture);
-            }
-            catch (Exception)
-            {
-                return null;
             }
         }
 

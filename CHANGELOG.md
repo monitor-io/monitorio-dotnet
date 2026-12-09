@@ -25,6 +25,8 @@ All notable changes to this project are documented in this file.
   and SDK-category (`Cronitor` / `Cronitor.*`) suppression. The provider follows the host's log
   filters and adds no rule of its own: a category held at `Warning` adds no `Information`
   breadcrumbs, and `Logging:Cronitor:LogLevel` gives Cronitor more or less than other providers.
+  A template parameter or scope value that is not a string, number, boolean, date or a collection
+  of those is sent as its `ToString()` text; the properties of logged objects are never read.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush

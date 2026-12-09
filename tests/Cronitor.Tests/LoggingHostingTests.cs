@@ -394,6 +394,106 @@ public class LoggingTests
         Assert.All(captured.Data.Values, v => Assert.Equal(EventBuilder.MaxValueLength, v.Length));
     }
 
+    [Fact]
+    public void LogParametersAndScopeValuesAreSentAsTextWithoutReadingTheirProperties()
+    {
+        using var harness = new CaptureHarness();
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+        var logger = factory.CreateLogger("MyApp.Auth");
+
+        var account = new Account("ada");
+        var actor = new Account("grace");
+        var listed = new Account("joan");
+        var lazy = new LazySequence();
+
+        using (logger.BeginScope(new Dictionary<string, object?> { ["Actor"] = actor, ["Attempt"] = 3 }))
+        {
+            logger.LogError(
+                "Login failed for {Account} from {Addresses} after {Tries} tries, codes {Codes}, seen {Seen}, pending {Pending}",
+                account,
+                new List<string> { "10.0.0.1", "10.0.0.2" },
+                3,
+                new[] { 401, 403 },
+                new object?[] { 1, listed, null },
+                lazy);
+        }
+
+        var ev = harness.Event();
+        var raw = ev.GetRawText();
+        Assert.DoesNotContain("PasswordHash", raw);
+        Assert.DoesNotContain("bcrypt", raw);
+
+        // Nothing but ToString() ran on the objects, and it ran once for the event.
+        Assert.All(new[] { account, actor, listed }, a => Assert.Equal(0, a.GetterCalls));
+        Assert.Equal(1, actor.ToStringCalls);
+        Assert.InRange(account.ToStringCalls, 1, 2); // the framework formats the message, the provider reads the value once
+        Assert.Equal(1, lazy.Enumerations); // by the framework's formatter only
+
+        var parameters = ev.GetProperty("logentry").GetProperty("params");
+        Assert.Equal(
+            """["Account(ada)",["10.0.0.1","10.0.0.2"],3,[401,403],[1,"Account(joan)",null],"LazySequence"]""",
+            parameters.GetRawText());
+
+        var extra = ev.GetProperty("extra");
+        Assert.Equal("Account(ada)", extra.GetProperty("Account").GetString());
+        Assert.Equal("""["10.0.0.1","10.0.0.2"]""", extra.GetProperty("Addresses").GetRawText());
+        Assert.Equal(3, extra.GetProperty("Tries").GetInt32());
+        Assert.Equal("[401,403]", extra.GetProperty("Codes").GetRawText());
+        Assert.Equal("LazySequence", extra.GetProperty("Pending").GetString());
+        Assert.Equal("Account(grace)", extra.GetProperty("scope").GetProperty("Actor").GetString());
+        Assert.Equal(3, extra.GetProperty("scope").GetProperty("Attempt").GetInt32());
+    }
+
+    private sealed class Account
+    {
+        private readonly string _name;
+
+        public Account(string name) => _name = name;
+
+        public int GetterCalls { get; private set; }
+
+        public int ToStringCalls { get; private set; }
+
+        public string Name
+        {
+            get
+            {
+                GetterCalls++;
+                return _name;
+            }
+        }
+
+        public string PasswordHash
+        {
+            get
+            {
+                GetterCalls++;
+                return "bcrypt$2b$12$abcdefghijklmnopqrstuv";
+            }
+        }
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+            return $"Account({_name})";
+        }
+    }
+
+    private sealed class LazySequence : IEnumerable<string>
+    {
+        public int Enumerations { get; private set; }
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+            yield return "o-1";
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public override string ToString() => "LazySequence";
+    }
+
     private sealed class ThrowingScope : IEnumerable<KeyValuePair<string, object?>>
     {
         public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
