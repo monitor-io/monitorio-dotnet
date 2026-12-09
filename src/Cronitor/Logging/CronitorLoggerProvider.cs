@@ -12,9 +12,11 @@ namespace Cronitor;
 /// <see cref="ILoggerProvider"/> that records breadcrumbs and captures error or message events
 /// through a <see cref="CronitorClient"/>.
 /// </summary>
+[ProviderAlias("Cronitor")]
 public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalScope
 {
     private const string OriginalFormatKey = "{OriginalFormat}";
+    private const int MaxBreadcrumbDataEntries = 100;
 
     private readonly CronitorClient _client;
     private readonly CronitorLoggingOptions _options;
@@ -62,7 +64,9 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     }
 
     private static bool IsIgnoredCategory(string? categoryName) =>
-        !string.IsNullOrEmpty(categoryName) && categoryName!.StartsWith("Cronitor", StringComparison.Ordinal);
+        !string.IsNullOrEmpty(categoryName)
+        && (string.Equals(categoryName, "Cronitor", StringComparison.Ordinal)
+            || categoryName!.StartsWith("Cronitor.", StringComparison.Ordinal));
 
     private sealed class CronitorLogger : ILogger
     {
@@ -120,7 +124,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
                 if (addBreadcrumb)
                 {
-                    AddBreadcrumb(logLevel, formatted, exception, properties);
+                    AddBreadcrumb(logLevel, formatted, template, exception, properties);
                 }
             }
             catch (Exception)
@@ -241,6 +245,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         private void AddBreadcrumb(
             LogLevel logLevel,
             string? formatted,
+            string? template,
             Exception? exception,
             List<KeyValuePair<string, object?>>? properties)
         {
@@ -254,23 +259,33 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                         continue;
                     }
 
+                    var key = EventBuilder.Cut(entry.Key, EventBuilder.MaxValueLength);
+                    if (data is not null && data.Count >= MaxBreadcrumbDataEntries && !data.ContainsKey(key))
+                    {
+                        break;
+                    }
+
                     var text = FormatValue(entry.Value);
                     if (text is not null)
                     {
                         data ??= new Dictionary<string, string>();
-                        data[entry.Key] = text;
+                        data[key] = EventBuilder.Cut(text, EventBuilder.MaxValueLength);
                     }
                 }
             }
 
-            var message = !string.IsNullOrEmpty(formatted) ? formatted! : (exception?.Message ?? string.Empty);
+            var message = !string.IsNullOrEmpty(formatted)
+                ? formatted!
+                : !string.IsNullOrEmpty(template)
+                    ? template!
+                    : (exception?.Message ?? string.Empty);
             if (message.Length == 0 && (data is null || data.Count == 0))
             {
                 return;
             }
 
             _provider.Client.AddBreadcrumb(
-                message,
+                EventBuilder.Cut(message, EventBuilder.MaxMessageLength),
                 category: _categoryName,
                 level: MapBreadcrumbLevel(logLevel),
                 data: data,
@@ -279,35 +294,50 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
         private Dictionary<string, object?>? ReadScopeProperties()
         {
-            Dictionary<string, object?>? scopeData = null;
+            var collector = new ScopeCollector();
             try
             {
                 _provider.ScopeProvider.ForEachScope(
                     static (scope, state) =>
                     {
-                        if (scope is not IEnumerable<KeyValuePair<string, object?>> pairs)
+                        try
                         {
-                            return;
-                        }
-
-                        foreach (var pair in pairs)
-                        {
-                            if (!string.IsNullOrEmpty(pair.Key) && pair.Key != OriginalFormatKey)
+                            if (scope is IEnumerable<KeyValuePair<string, object?>> objectPairs)
                             {
-                                state.Data ??= new Dictionary<string, object?>();
-                                state.Data[pair.Key] = pair.Value;
+                                foreach (var pair in objectPairs)
+                                {
+                                    if (!string.IsNullOrEmpty(pair.Key) && pair.Key != OriginalFormatKey)
+                                    {
+                                        state.Data ??= new Dictionary<string, object?>();
+                                        state.Data[pair.Key] = pair.Value;
+                                    }
+                                }
+                            }
+                            else if (scope is IEnumerable<KeyValuePair<string, string?>> stringPairs)
+                            {
+                                foreach (var pair in stringPairs)
+                                {
+                                    if (!string.IsNullOrEmpty(pair.Key) && pair.Key != OriginalFormatKey)
+                                    {
+                                        state.Data ??= new Dictionary<string, object?>();
+                                        state.Data[pair.Key] = pair.Value;
+                                    }
+                                }
                             }
                         }
+                        catch (Exception)
+                        {
+                            // Keep key/values collected from this and other scopes.
+                        }
                     },
-                    new ScopeCollector(out var holder));
-                scopeData = holder.Data;
+                    collector);
             }
             catch (Exception)
             {
-                // Ignore scope providers or scope states that fail to enumerate.
+                // Keep scope data read before the scope provider failed.
             }
 
-            return scopeData;
+            return collector.Data;
         }
 
         private static string? FormatMessage<TState>(
@@ -315,13 +345,26 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             Exception? exception,
             Func<TState, Exception?, string>? formatter)
         {
-            try
+            if (formatter is not null)
             {
-                if (formatter is not null)
+                try
                 {
                     return formatter(state, exception);
                 }
+                catch (Exception)
+                {
+                    // Fall back to state string below when formatter fails.
+                }
+            }
 
+            if (state is IEnumerable<KeyValuePair<string, object?>>
+                || state is IEnumerable<KeyValuePair<string, string?>>)
+            {
+                return null;
+            }
+
+            try
+            {
                 return state?.ToString();
             }
             catch (Exception)
@@ -340,15 +383,52 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             properties = null;
             paramValues = null;
 
-            if (state is not IEnumerable<KeyValuePair<string, object?>> pairs)
+            if (state is IReadOnlyList<KeyValuePair<string, object?>> list)
             {
-                return;
-            }
-
-            try
-            {
-                foreach (var pair in pairs)
+                int count;
+                try
                 {
+                    count = list.Count;
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                var lastWasOriginalFormat = false;
+                if (count > 0)
+                {
+                    try
+                    {
+                        var last = list[count - 1];
+                        if (last.Key == OriginalFormatKey)
+                        {
+                            lastWasOriginalFormat = true;
+                            if (last.Value is string format && !string.IsNullOrEmpty(format))
+                            {
+                                template = format;
+                            }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Continue reading remaining items.
+                    }
+                }
+
+                var limit = lastWasOriginalFormat ? count - 1 : count;
+                for (var i = 0; i < limit; i++)
+                {
+                    KeyValuePair<string, object?> pair;
+                    try
+                    {
+                        pair = list[i];
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
                     if (pair.Key == OriginalFormatKey)
                     {
                         if (pair.Value is string format && !string.IsNullOrEmpty(format))
@@ -364,10 +444,63 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                     paramValues ??= new List<object?>();
                     paramValues.Add(pair.Value);
                 }
+
+                return;
             }
-            catch (Exception)
+
+            if (state is IEnumerable<KeyValuePair<string, object?>> pairs)
             {
-                // Keep structured values read before enumeration failed.
+                try
+                {
+                    foreach (var pair in pairs)
+                    {
+                        if (pair.Key == OriginalFormatKey)
+                        {
+                            if (pair.Value is string format && !string.IsNullOrEmpty(format))
+                            {
+                                template = format;
+                            }
+
+                            continue;
+                        }
+
+                        properties ??= new List<KeyValuePair<string, object?>>();
+                        properties.Add(pair);
+                        paramValues ??= new List<object?>();
+                        paramValues.Add(pair.Value);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Keep structured values read before enumeration failed.
+                }
+            }
+            else if (state is IEnumerable<KeyValuePair<string, string?>> stringPairs)
+            {
+                try
+                {
+                    foreach (var pair in stringPairs)
+                    {
+                        if (pair.Key == OriginalFormatKey)
+                        {
+                            if (!string.IsNullOrEmpty(pair.Value))
+                            {
+                                template = pair.Value;
+                            }
+
+                            continue;
+                        }
+
+                        properties ??= new List<KeyValuePair<string, object?>>();
+                        properties.Add(new KeyValuePair<string, object?>(pair.Key, pair.Value));
+                        paramValues ??= new List<object?>();
+                        paramValues.Add(pair.Value);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Keep structured values read before enumeration failed.
+                }
             }
         }
 
@@ -416,8 +549,6 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
         private sealed class ScopeCollector
         {
-            public ScopeCollector(out ScopeCollector self) => self = this;
-
             public Dictionary<string, object?>? Data { get; set; }
         }
     }

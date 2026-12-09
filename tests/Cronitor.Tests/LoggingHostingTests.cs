@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -219,6 +221,194 @@ public class LoggingTests
         Assert.Equal("Outer failure", sent.GetProperty("logentry").GetProperty("message").GetString());
         Assert.False(sent.TryGetProperty("breadcrumbs", out _));
     }
+
+    [Fact]
+    public void BeforeSendCanEditOrClearLogEntryAndDeepCopyProtectsOnThrow()
+    {
+        using var scrubbed = new CaptureHarness(o => o.BeforeSend = ev =>
+        {
+            Assert.NotNull(ev.LogEntry);
+            ev.LogEntry!.Formatted = "Login for [redacted]";
+            ev.LogEntry.Params?.Clear();
+            ev.Extra.Clear();
+            return ev;
+        });
+        using (var factory = LoggerFactory.Create(b => b.AddCronitor(scrubbed.Client)))
+        {
+            factory.CreateLogger("MyApp.Auth").LogError("Login for {Password}", "hunter2-secret");
+        }
+
+        var scrubbedEvent = scrubbed.Event();
+        Assert.DoesNotContain("hunter2-secret", scrubbedEvent.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal("Login for [redacted]", scrubbedEvent.GetProperty("logentry").GetProperty("formatted").GetString());
+        Assert.False(scrubbedEvent.GetProperty("logentry").TryGetProperty("params", out _));
+
+        using var cleared = new CaptureHarness(o => o.BeforeSend = ev =>
+        {
+            ev.LogEntry = null;
+            ev.Message = "[redacted]";
+            ev.Extra.Clear();
+            return ev;
+        });
+        using (var factory = LoggerFactory.Create(b => b.AddCronitor(cleared.Client)))
+        {
+            factory.CreateLogger("MyApp.Auth").LogError("Token {Token}", "sk_live_secret");
+        }
+
+        var clearedEvent = cleared.Event();
+        Assert.False(clearedEvent.TryGetProperty("logentry", out _));
+        Assert.Equal("[redacted]", clearedEvent.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.DoesNotContain("sk_live_secret", clearedEvent.GetRawText(), StringComparison.Ordinal);
+
+        using var throwing = new CaptureHarness(o => o.BeforeSend = ev =>
+        {
+            ev.LogEntry!.Formatted = "mutated";
+            ev.LogEntry.Params![0] = "mutated";
+            throw new InvalidOperationException("callback failed");
+        });
+        using (var factory = LoggerFactory.Create(b => b.AddCronitor(throwing.Client)))
+        {
+            factory.CreateLogger("MyApp.Auth").LogError("Order {Id}", 42);
+        }
+
+        var originalEvent = throwing.Event();
+        Assert.Equal("Order 42", originalEvent.GetProperty("logentry").GetProperty("formatted").GetString());
+        Assert.Equal(42, originalEvent.GetProperty("logentry").GetProperty("params")[0].GetInt32());
+    }
+
+    [Fact]
+    public void OversizedLogEntryParamsStayUnderMaxEventBytes()
+    {
+        using var harness = new CaptureHarness();
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+        var logger = factory.CreateLogger("MyApp.Batch");
+
+        var items = Enumerable.Range(0, 200).Select(i => new string('x', 3990) + i).ToList();
+        logger.LogError("Batch failed; pending {Pending}, failed {Failed}, retried {Retried}", items, items, items);
+
+        // Heavily escaped characters expand beyond MaxEventBytes even within the 500 KB char budget,
+        // exercising the Envelope step that drops logentry.params while keeping message and formatted.
+        var escaped = Enumerable.Range(0, 150).Select(_ => new string('\u0001', 3900)).ToList();
+        logger.LogError("Escaped batch {A} {B}", escaped, escaped);
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+        Assert.True(envelopes[0].PayloadBytes <= Envelope.MaxEventBytes);
+        Assert.True(envelopes[1].PayloadBytes <= Envelope.MaxEventBytes);
+
+        var trimmedLogEntry = envelopes[1].Event.GetProperty("logentry");
+        Assert.Equal("Escaped batch {A} {B}", trimmedLogEntry.GetProperty("message").GetString());
+        Assert.True(trimmedLogEntry.TryGetProperty("formatted", out _));
+        Assert.False(trimmedLogEntry.TryGetProperty("params", out _));
+        Assert.Contains("logentry params dropped", envelopes[1].Event.GetProperty("extra").GetProperty("_trimmed").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CategoryFilterIgnoresOnlyCronitorSdkCategories()
+    {
+        using var harness = new CaptureHarness();
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+
+        Assert.False(factory.CreateLogger("Cronitor").IsEnabled(LogLevel.Error));
+        Assert.False(factory.CreateLogger("Cronitor.CronitorClient").IsEnabled(LogLevel.Error));
+        factory.CreateLogger("Cronitor").LogError("ignored exact");
+        factory.CreateLogger("Cronitor.Internal").LogError("ignored nested");
+        factory.CreateLogger("CronitorApp.Billing").LogError("billing error");
+        factory.CreateLogger("CronitorDemo").LogError("demo error");
+
+        var loggers = harness.Envelopes().Select(e => e.Event.GetProperty("logger").GetString()).ToList();
+        Assert.Equal(new[] { "CronitorApp.Billing", "CronitorDemo" }, loggers);
+    }
+
+    [Fact]
+    public void BeginScopeSupportsStringDictionariesAndSurvivesThrowingScopes()
+    {
+        using var harness = new CaptureHarness();
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+        var logger = factory.CreateLogger("MyApp.Scopes");
+
+        using (logger.BeginScope(new Dictionary<string, string> { ["TenantId"] = "t-1" }))
+        using (logger.BeginScope(new ThrowingScope()))
+        using (logger.BeginScope(new Dictionary<string, object?> { ["Step"] = "charge" }))
+        {
+            logger.LogError("scope failure");
+        }
+
+        var scope = harness.Event().GetProperty("extra").GetProperty("scope");
+        Assert.Equal("t-1", scope.GetProperty("TenantId").GetString());
+        Assert.Equal(1, scope.GetProperty("Partial").GetInt32());
+        Assert.Equal("charge", scope.GetProperty("Step").GetString());
+    }
+
+    [Fact]
+    public void FormattingFailurePreservesTemplateForEventAndBreadcrumb()
+    {
+        using var harness = new CaptureHarness();
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+        var logger = factory.CreateLogger("MyApp.Formatting");
+
+#pragma warning disable CA2017
+        logger.LogError("Payment {OrderId} failed for {Customer}", 1001);
+#pragma warning restore CA2017
+        logger.LogError("Value {V}", new ThrowingToString());
+        logger.Log(LogLevel.Error, new EventId(0), "custom-state", null, static (_, _) => throw new FormatException("bad"));
+        harness.Client.CaptureMessage("marker");
+
+        var events = harness.Envelopes().Select(e => e.Event).ToList();
+        Assert.Equal(4, events.Count);
+        Assert.Equal("Payment {OrderId} failed for {Customer}", events[0].GetProperty("logentry").GetProperty("message").GetString());
+        Assert.Equal("Value {V}", events[1].GetProperty("logentry").GetProperty("message").GetString());
+        Assert.Equal("custom-state", events[2].GetProperty("logentry").GetProperty("message").GetString());
+
+        var crumbs = events[3].GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Equal(3, crumbs.Count);
+        Assert.Equal("Payment {OrderId} failed for {Customer}", crumbs[0].GetProperty("message").GetString());
+        Assert.Equal("Value {V}", crumbs[1].GetProperty("message").GetString());
+        Assert.Equal("custom-state", crumbs[2].GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void LogBreadcrumbsCapMessageAndDataOnCreation()
+    {
+        CronitorBreadcrumb? captured = null;
+        using var harness = new CaptureHarness(o => o.BeforeSend = ev =>
+        {
+            captured = Assert.Single(ev.Breadcrumbs);
+            return ev;
+        });
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+        var logger = factory.CreateLogger("MyApp.Http");
+
+        var state = Enumerable.Range(0, 130)
+            .Select(i => new KeyValuePair<string, object?>($"k{i}", new string('v', 10_000)))
+            .Append(new KeyValuePair<string, object?>("{OriginalFormat}", "huge"))
+            .ToList();
+        logger.Log(LogLevel.Information, 0, state, null, static (_, _) => new string('m', 20_000));
+        harness.Client.CaptureMessage("check");
+
+        Assert.Single(harness.Envelopes());
+        Assert.NotNull(captured);
+        Assert.Equal(EventBuilder.MaxMessageLength, captured!.Message!.Length);
+        Assert.NotNull(captured.Data);
+        Assert.Equal(100, captured.Data!.Count);
+        Assert.All(captured.Data.Values, v => Assert.Equal(EventBuilder.MaxValueLength, v.Length));
+    }
+
+    private sealed class ThrowingScope : IEnumerable<KeyValuePair<string, object?>>
+    {
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            yield return new KeyValuePair<string, object?>("Partial", 1);
+            throw new InvalidOperationException("enumerator failed");
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class ThrowingToString
+    {
+        public override string ToString() => throw new InvalidOperationException("ToString failed");
+    }
 }
 
 [Collection("env")]
@@ -419,6 +609,261 @@ public class HostingTests
         // Re-capturing the same exception instance (as the unhandled-exception hook would) sends no second event.
         new GlobalHooks(client).OnUnhandledException(null, new UnhandledExceptionEventArgs(worker.Thrown!, isTerminating: true));
         Assert.Single(server.Envelopes);
+    }
+
+    [Fact]
+    public void DiRegistrationConsistencySharesSingleClientAndExplicitClientWins()
+    {
+        // services.AddCronitor(options) followed by services.AddCronitor(client) replaces the client.
+        using (var harness = new CaptureHarness())
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddCronitor(o => o.CaptureUnhandledExceptions = false);
+            services.AddCronitor(harness.Client);
+
+            Assert.Equal(1, services.Count(d => d.ServiceType == typeof(CronitorClient)));
+            Assert.Equal(1, services.Count(d => d.ServiceType == typeof(IHostedService)));
+            Assert.Equal(1, services.Count(d => d.ServiceType == typeof(ILoggerProvider) && IsCronitorProvider(d)));
+
+            var provider = services.BuildServiceProvider();
+            Assert.Same(harness.Client, provider.GetRequiredService<CronitorClient>());
+            provider.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp").LogError("via replaced client");
+            provider.Dispose();
+
+            // Host/DI disposal must not dispose an app-supplied client.
+            harness.Client.CaptureMessage("after dispose");
+            Assert.Equal(2, harness.Envelopes().Count);
+        }
+
+        // UseCronitor followed by Logging.AddCronitor(client, options) replaces both client and provider options.
+        using (var harness = new CaptureHarness())
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.UseCronitor(o => o.CaptureUnhandledExceptions = false);
+            builder.Logging.AddCronitor(harness.Client, o => o.MinimumEventLevel = LogLevel.Warning);
+
+            using var host = builder.Build();
+            var loggerProvider = Assert.Single(host.Services.GetServices<ILoggerProvider>().OfType<CronitorLoggerProvider>());
+            Assert.Same(harness.Client, host.Services.GetRequiredService<CronitorClient>());
+            Assert.Same(harness.Client, loggerProvider.Client);
+            Assert.Equal(LogLevel.Warning, loggerProvider.Options.MinimumEventLevel);
+            Assert.Single(host.Services.GetServices<IHostedService>().OfType<CronitorHostedService>());
+
+            host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp").LogWarning("disk {Pct}%", 95);
+            Assert.Single(harness.Envelopes());
+        }
+
+        // Logging.AddCronitor(client) followed by services.AddCronitor() keeps the explicit client everywhere.
+        using (var harness = new CaptureHarness())
+        {
+            var services = new ServiceCollection();
+            services.AddLogging(b => b.AddCronitor(harness.Client));
+            services.AddCronitor(o => o.CaptureUnhandledExceptions = false);
+
+            using var provider = services.BuildServiceProvider();
+            var diClient = provider.GetRequiredService<CronitorClient>();
+            var loggerProvider = Assert.Single(provider.GetServices<ILoggerProvider>().OfType<CronitorLoggerProvider>());
+            Assert.Same(harness.Client, diClient);
+            Assert.Same(harness.Client, loggerProvider.Client);
+            Assert.Single(provider.GetServices<IHostedService>().OfType<CronitorHostedService>());
+        }
+
+        // Logging.AddCronitor() without services.AddCronitor() builds cleanly and registers client + hosted service.
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.Logging.AddCronitor();
+
+            using var host = builder.Build();
+            var client = host.Services.GetRequiredService<CronitorClient>();
+            var loggerProvider = Assert.Single(host.Services.GetServices<ILoggerProvider>().OfType<CronitorLoggerProvider>());
+            Assert.Same(client, loggerProvider.Client);
+            Assert.Single(host.Services.GetServices<IHostedService>().OfType<CronitorHostedService>());
+        }
+
+        // Later Logging.AddCronitor(client2) replaces client1 and its provider options.
+        using (var h1 = new CaptureHarness())
+        using (var h2 = new CaptureHarness())
+        {
+            var services = new ServiceCollection();
+            services.AddLogging(b =>
+            {
+                b.AddCronitor(h1.Client, o => o.MinimumEventLevel = LogLevel.Warning);
+                b.AddCronitor(h2.Client);
+            });
+
+            using var provider = services.BuildServiceProvider();
+            var loggerProvider = Assert.Single(provider.GetServices<ILoggerProvider>().OfType<CronitorLoggerProvider>());
+            Assert.Same(h2.Client, provider.GetRequiredService<CronitorClient>());
+            Assert.Same(h2.Client, loggerProvider.Client);
+            Assert.Equal(LogLevel.Error, loggerProvider.Options.MinimumEventLevel);
+        }
+    }
+
+    [Fact]
+    public async Task HostEnvironmentAppliesToAppSuppliedClientFromHostStart()
+    {
+        var saved = SaveEnv("CRONITOR_ENVIRONMENT", "DOTNET_ENVIRONMENT", "ASPNETCORE_ENVIRONMENT");
+        try
+        {
+            Environment.SetEnvironmentVariable("CRONITOR_ENVIRONMENT", null);
+            Environment.SetEnvironmentVariable("DOTNET_ENVIRONMENT", null);
+            Environment.SetEnvironmentVariable("ASPNETCORE_ENVIRONMENT", null);
+
+            using var harness = new CaptureHarness();
+            var builder = Host.CreateApplicationBuilder();
+            builder.Environment.EnvironmentName = "Staging";
+            builder.Services.AddCronitor(harness.Client);
+
+            using var host = builder.Build();
+            await host.StartAsync();
+
+            harness.Client.CaptureMessage("direct capture");
+            await host.StopAsync();
+
+            Assert.Null(harness.Client.Options.Environment);
+            Assert.Equal("staging", harness.Event().GetProperty("environment").GetString());
+        }
+        finally
+        {
+            RestoreEnv(saved);
+        }
+    }
+
+    [Fact]
+    public void HostLogFilterAllowsCronitorMinimumsAndHonorsCronitorConfigSection()
+    {
+        using (var harness = new CaptureHarness())
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Warning",
+            });
+            builder.Services.AddCronitor(harness.Client);
+
+            using var host = builder.Build();
+            var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp.Orders");
+            logger.LogInformation("Loaded order {OrderId}", 1001);
+            logger.LogError("Order failed");
+
+            var ev = harness.Event();
+            var crumb = Assert.Single(ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray());
+            Assert.Equal("Loaded order 1001", crumb.GetProperty("message").GetString());
+        }
+
+        using (var harness = new CaptureHarness())
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Warning",
+                ["Logging:Cronitor:LogLevel:Default"] = "Error",
+            });
+            builder.Services.AddCronitor(harness.Client);
+
+            using var host = builder.Build();
+            var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp.Orders");
+            logger.LogInformation("Filtered by Cronitor section");
+            logger.LogError("Order failed");
+
+            var ev = harness.Event();
+            Assert.False(ev.TryGetProperty("breadcrumbs", out _));
+        }
+    }
+
+    [Fact]
+    public async Task HostStopAgainstHungEndpointDoesNotWaitTwice()
+    {
+        using var hungServer = new HungHttpServer();
+        var builder = Host.CreateApplicationBuilder();
+        builder.UseCronitor(o =>
+        {
+            o.IngestKey = CaptureHarness.IngestKey;
+            o.IngestUrl = hungServer.Url;
+            o.IngestTimeout = TimeSpan.FromSeconds(30);
+            o.CaptureUnhandledExceptions = false;
+        });
+
+        var host = builder.Build();
+        await host.StartAsync();
+        host.Services.GetRequiredService<CronitorClient>().CaptureMessage("hung event");
+        await hungServer.FirstRequestReceived.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var total = Stopwatch.StartNew();
+        await host.StopAsync();
+        var disposeWatch = Stopwatch.StartNew();
+        host.Dispose();
+        disposeWatch.Stop();
+        total.Stop();
+
+        Assert.True(disposeWatch.Elapsed < TimeSpan.FromSeconds(1), $"host.Dispose waited {disposeWatch.ElapsedMilliseconds}ms");
+        Assert.True(total.Elapsed < TimeSpan.FromSeconds(3), $"host stop + dispose took {total.ElapsedMilliseconds}ms");
+    }
+
+    private sealed class HungHttpServer : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _cts = new();
+        private readonly ConcurrentBag<TcpClient> _clients = new();
+        private readonly TaskCompletionSource _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Task _loop;
+
+        public HungHttpServer()
+        {
+            _listener.Start();
+            Url = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+            _loop = Task.Run(AcceptAsync);
+        }
+
+        public string Url { get; }
+
+        public Task FirstRequestReceived => _received.Task;
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            foreach (var client in _clients)
+            {
+                try
+                {
+                    client.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            try
+            {
+                _loop.Wait(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception)
+            {
+            }
+
+            _cts.Dispose();
+        }
+
+        private async Task AcceptAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    break;
+                }
+
+                _clients.Add(client);
+                _received.TrySetResult();
+            }
+        }
     }
 
     private static bool IsCronitorProvider(ServiceDescriptor descriptor) =>

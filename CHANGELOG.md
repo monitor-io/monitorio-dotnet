@@ -18,10 +18,11 @@ All notable changes to this project are documented in this file.
 - String-keyed `Exception.Data` entries sent in each exception's `mechanism.data`.
 - Automatic `release` (`<entry assembly>@<version>`) and `environment` (`DOTNET_ENVIRONMENT`,
   `ASPNETCORE_ENVIRONMENT`, `"production"`) detection for error events only.
-- `Microsoft.Extensions.Logging` integration: `CronitorLoggerProvider`, `CronitorLoggingOptions`,
-  and `ILoggingBuilder.AddCronitor(...)` with template-based `logentry`, `logger` category,
-  structured `extra` and `BeginScope` capture, `EventId` tags, scope breadcrumbs, and recursion
-  and SDK-category suppression.
+- `Microsoft.Extensions.Logging` integration: `CronitorLoggerProvider` (`[ProviderAlias("Cronitor")]`),
+  `CronitorLoggingOptions`, `CronitorLogEntry` (`CronitorEvent.LogEntry`), and
+  `ILoggingBuilder.AddCronitor(...)` with template-based `logentry`, `logger` category,
+  structured `extra` and `BeginScope` capture, `EventId` tags, scope breadcrumbs, default
+  provider log filtering, and recursion and SDK-category (`Cronitor` / `Cronitor.*`) suppression.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
@@ -33,7 +34,7 @@ All notable changes to this project are documented in this file.
   `AggregateException` members) are dropped across all capture paths (manual, jobs and hooks).
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
   frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
-- Envelope trimming drops breadcrumbs and request data/cookies/headers before cutting stack frames.
+- Envelope trimming drops breadcrumbs, request details, exception data, and `logentry.params` before cutting stack frames.
 
 ## 2.0.0
 

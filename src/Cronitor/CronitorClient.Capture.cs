@@ -219,7 +219,7 @@ public sealed partial class CronitorClient
                 environment,
                 _currentJob.Value,
                 Options,
-                message: logEntry?.Formatted,
+                message: logEntry?.Formatted ?? logEntry?.Message,
                 exception: exception,
                 exceptionValues: exceptionValues,
                 hostEnvironment: HostEnvironment,

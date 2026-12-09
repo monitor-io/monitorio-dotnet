@@ -18,9 +18,10 @@ internal static class Envelope
     /// <summary>
     /// The event as JSON. An event over <see cref="MaxEventBytes"/> loses, until it fits: the
     /// source context of every frame, then <c>extra</c>, then <c>breadcrumbs</c>, then request
-    /// data/cookies/headers/env, then exception mechanism data, then custom contexts, then all
-    /// contexts, then all but the last <see cref="TrimmedFrames"/> frames of each exception.
-    /// <c>extra._trimmed</c> says what was dropped. The event passed in is changed.
+    /// data/cookies/headers/env, then exception mechanism data, then <c>logentry.params</c>, then
+    /// custom contexts, then all contexts, then all but the last <see cref="TrimmedFrames"/>
+    /// frames of each exception. <c>extra._trimmed</c> says what was dropped. The event passed in
+    /// is changed.
     /// </summary>
     public static byte[] EventBytes(Dictionary<string, object?> built)
     {
@@ -98,6 +99,7 @@ internal static class Envelope
         ("breadcrumbs dropped", DropBreadcrumbs),
         ("request details dropped", DropRequestDetails),
         ("exception data dropped", DropExceptionData),
+        ("logentry params dropped", DropLogEntryParams),
         ("custom contexts dropped", DropCustomContexts),
         ("contexts dropped", DropContexts),
         ($"frames cut to the last {TrimmedFrames} per exception", KeepLastFrames),
@@ -201,6 +203,16 @@ internal static class Envelope
         }
 
         return dropped;
+    }
+
+    private static bool DropLogEntryParams(Dictionary<string, object?> built)
+    {
+        if (!built.TryGetValue("logentry", out var logEntry) || logEntry is not Dictionary<string, object?> map)
+        {
+            return false;
+        }
+
+        return map.Remove("params");
     }
 
     private static bool DropCustomContexts(Dictionary<string, object?> built)
