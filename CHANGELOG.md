@@ -21,7 +21,8 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
-- Duplicate `Exception` instances are dropped across all capture paths (manual, jobs and hooks).
+- Duplicate `Exception` instances and the exceptions they contain (inner exceptions and
+  `AggregateException` members) are dropped across all capture paths (manual, jobs and hooks).
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
   frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
 - Envelope trimming drops breadcrumbs and request data/cookies/headers before cutting stack frames.

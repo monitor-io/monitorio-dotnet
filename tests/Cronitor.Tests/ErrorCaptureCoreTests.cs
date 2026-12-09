@@ -664,30 +664,143 @@ public class ErrorCaptureCoreTests
     }
 
     [Fact]
-    public void AggregateException_is_dropped_when_all_flattened_members_were_already_captured()
+    public void Dedupe_covers_inner_exceptions_and_aggregate_members_across_manual_and_concurrent_captures()
+    {
+        using var harness = new CaptureHarness();
+
+        var inner = new InvalidOperationException("inner-first");
+        Assert.NotNull(harness.Client.CaptureException(inner));
+        Assert.Null(harness.Client.CaptureException(new Exception("wrapper-after-inner", inner)));
+
+        var memberA = new InvalidOperationException("agg-member-a");
+        var memberB = new ArgumentException("agg-member-b");
+        Assert.NotNull(harness.Client.CaptureException(new AggregateException(memberA, memberB)));
+        Assert.Null(harness.Client.CaptureException(memberA));
+
+        var capturedFirst = new InvalidOperationException("member-first");
+        var unclaimedSibling = new InvalidOperationException("unclaimed-sibling");
+        Assert.NotNull(harness.Client.CaptureException(capturedFirst));
+        Assert.Null(harness.Client.CaptureException(new AggregateException(new AggregateException(capturedFirst), unclaimedSibling)));
+        Assert.NotNull(harness.Client.CaptureException(unclaimedSibling));
+
+        const int rounds = 50;
+        for (var i = 0; i < rounds; i++)
+        {
+            var sharedInner = new InvalidOperationException($"race-inner-{i}");
+            var sharedWrapper = new Exception($"race-wrapper-{i}", sharedInner);
+            string? innerId = null;
+            string? wrapperId = null;
+            using var barrier = new Barrier(2);
+            var t1 = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                innerId = harness.Client.CaptureException(sharedInner);
+            });
+            var t2 = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                wrapperId = harness.Client.CaptureException(sharedWrapper);
+            });
+            t1.Start();
+            t2.Start();
+            t1.Join();
+            t2.Join();
+
+            Assert.Equal(1, (innerId is not null ? 1 : 0) + (wrapperId is not null ? 1 : 0));
+        }
+
+        Assert.Equal(4 + rounds, harness.Envelopes().Count);
+    }
+
+    [Fact]
+    public async Task Dedupe_covers_job_wrapper_rethrow_and_fire_and_forget_unobserved_task_hook()
     {
         using var harness = new CaptureHarness();
         harness.Client.Options.CaptureUnhandledExceptions = true;
         var hooks = new GlobalHooks(harness.Client);
 
-        var first = new InvalidOperationException("first");
-        var second = new InvalidOperationException("second");
-        var third = new InvalidOperationException("third");
+        await Assert.ThrowsAsync<Exception>(() => harness.Client.JobAsync("wrap-job", async () =>
+        {
+            await Task.Yield();
+            try
+            {
+                throw new InvalidOperationException("job-inner");
+            }
+            catch (Exception ex)
+            {
+                Assert.NotNull(harness.Client.CaptureException(ex));
+                throw new Exception("job-wrapper", ex);
+            }
+        }));
 
-        Assert.NotNull(harness.Client.CaptureException(first));
-        Assert.NotNull(harness.Client.CaptureException(second));
+        var faulted = harness.Client.JobAsync("ff-job", async () =>
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("ff-boom");
+        });
+        try
+        {
+            await faulted;
+        }
+        catch (InvalidOperationException)
+        {
+        }
 
-        var allCaptured = new AggregateException(new AggregateException(first), second);
-        hooks.OnUnobservedTaskException(this, new UnobservedTaskExceptionEventArgs(allCaptured));
-        Assert.Null(harness.Client.CaptureException(new AggregateException(first)));
-
-        var partial = new AggregateException(first, third);
-        Assert.NotNull(harness.Client.CaptureException(partial));
-        Assert.Null(harness.Client.CaptureException(partial));
+        hooks.OnUnobservedTaskException(this, new UnobservedTaskExceptionEventArgs(faulted.Exception!));
 
         var envelopes = harness.Envelopes();
-        Assert.Equal(3, envelopes.Count);
-        Assert.Equal("System.AggregateException", envelopes[2].Exceptions[envelopes[2].Exceptions.GetArrayLength() - 1].GetProperty("type").GetString());
+        Assert.Equal(2, envelopes.Count);
+        Assert.Equal(1, envelopes.Count(e => e.Exceptions.EnumerateArray().Any(v => v.GetProperty("value").GetString() == "job-inner")));
+        Assert.Equal(1, envelopes.Count(e => e.Exceptions.EnumerateArray().Any(v => v.GetProperty("value").GetString() == "ff-boom")));
+    }
+
+    [Fact]
+    public void BeforeSend_reentrant_captures_are_dropped_without_recursion_and_guard_resets()
+    {
+        var depth = 0;
+        var maxDepth = 0;
+        var calls = 0;
+        string? innerMessageId = "not-called";
+        string? innerExceptionId = "not-called";
+        CronitorClient? client = null;
+
+        using var harness = new CaptureHarness(o => o.BeforeSend = ev =>
+        {
+            var current = Interlocked.Increment(ref depth);
+            maxDepth = Math.Max(maxDepth, current);
+            calls++;
+            try
+            {
+                if (ev.Message == "outer")
+                {
+                    innerMessageId = client!.CaptureMessage("reentrant-message");
+                    innerExceptionId = client.CaptureException(new InvalidOperationException("reentrant-exception"));
+                }
+                else if (ev.Message == "throwing")
+                {
+                    Assert.Null(client!.CaptureMessage("reentrant-before-throw"));
+                    throw new InvalidOperationException("boom");
+                }
+
+                return ev;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref depth);
+            }
+        });
+        client = harness.Client;
+
+        Assert.NotNull(client.CaptureMessage("outer"));
+        Assert.Null(innerMessageId);
+        Assert.Null(innerExceptionId);
+        Assert.NotNull(client.CaptureMessage("throwing"));
+        Assert.NotNull(client.CaptureMessage("after-throw"));
+
+        Assert.Equal(1, maxDepth);
+        Assert.Equal(3, calls);
+        var messages = harness.Envelopes().Select(e => e.Event.GetProperty("message").GetProperty("formatted").GetString()).ToList();
+        Assert.Equal(new[] { "outer", "throwing", "after-throw" }, messages);
     }
 
     [Fact]

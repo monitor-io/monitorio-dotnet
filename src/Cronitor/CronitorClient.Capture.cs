@@ -13,6 +13,9 @@ public sealed partial class CronitorClient
     internal const string ManualMechanism = "generic";
     internal const string JobMechanism = "cronitor.job";
 
+    private const int MaxDedupeDepth = EventBuilder.MaxChainedExceptions;
+    private const int MaxDedupeExceptions = 100;
+
 #if !NET8_0_OR_GREATER
     private static readonly object RngLock = new();
     private static readonly Random Rng = new();
@@ -20,8 +23,10 @@ public sealed partial class CronitorClient
 
     // Exceptions already seen by this client so the same instance is captured at most once.
     private readonly ConditionalWeakTable<Exception, CaptureClaim> _captured = new();
+    private readonly object _dedupeLock = new();
     private readonly AsyncLocal<JobContext?> _currentJob = new();
     private readonly AsyncLocal<ScopeNode?> _currentScope = new();
+    private readonly AsyncLocal<bool> _inBeforeSend = new();
 
     private int _reportedInvalidSampleRate;
     private int _reportedBeforeSendFailure;
@@ -122,8 +127,8 @@ public sealed partial class CronitorClient
     /// Sends an exception to Cronitor error tracking, with its inner exceptions and stack trace.
     /// The event is sent in the background. Returns the event id, or <c>null</c> when nothing
     /// was queued, for example without <see cref="CronitorOptions.IngestKey"/>, when the same
-    /// exception instance was already captured, when sampled out, or when dropped by
-    /// <see cref="CronitorOptions.BeforeSend"/>. Never throws.
+    /// exception instance or an exception it contains was already captured, when sampled out, or
+    /// when dropped by <see cref="CronitorOptions.BeforeSend"/>. Never throws.
     /// </summary>
     public string? CaptureException(Exception? exception, CaptureOptions? options = null) =>
         SendException(exception, options, monitor: null, environment: null, ManualMechanism, handled: true);
@@ -173,7 +178,7 @@ public sealed partial class CronitorClient
     {
         try
         {
-            if (exception is null)
+            if (exception is null || _inBeforeSend.Value)
             {
                 return null;
             }
@@ -184,13 +189,7 @@ public sealed partial class CronitorClient
                 return null;
             }
 
-            var claim = _captured.GetValue(exception, static _ => new CaptureClaim());
-            if (Interlocked.Exchange(ref claim.Claimed, 1) != 0)
-            {
-                return null;
-            }
-
-            if (exception is AggregateException aggregate && AllAggregateMembersCaptured(aggregate))
+            if (!TryClaimExceptionChain(exception))
             {
                 return null;
             }
@@ -226,7 +225,7 @@ public sealed partial class CronitorClient
     {
         try
         {
-            if (message is null)
+            if (message is null || _inBeforeSend.Value)
             {
                 return null;
             }
@@ -277,6 +276,8 @@ public sealed partial class CronitorClient
         }
 
         var candidate = ev.Clone();
+        var previous = _inBeforeSend.Value;
+        _inBeforeSend.Value = true;
         try
         {
             return beforeSend(candidate);
@@ -289,6 +290,10 @@ public sealed partial class CronitorClient
             }
 
             return ev;
+        }
+        finally
+        {
+            _inBeforeSend.Value = previous;
         }
     }
 
@@ -331,54 +336,97 @@ public sealed partial class CronitorClient
         }
     }
 
-    private bool AllAggregateMembersCaptured(AggregateException aggregate)
+    private bool TryClaimExceptionChain(Exception exception)
     {
-        var stack = new Stack<Exception>();
-        var visited = new List<Exception> { aggregate };
-        var members = 0;
-
-        for (var i = aggregate.InnerExceptions.Count - 1; i >= 0; i--)
+        var chain = CollectExceptionChain(exception);
+        lock (_dedupeLock)
         {
-            var inner = aggregate.InnerExceptions[i];
-            if (inner is not null)
+            for (var i = 0; i < chain.Count; i++)
             {
-                stack.Push(inner);
+                if (IsCaptured(chain[i]))
+                {
+                    return false;
+                }
             }
-        }
 
-        while (stack.Count > 0)
-        {
-            var current = stack.Pop();
-            if (IsCaptured(current))
+            var rootClaim = _captured.GetValue(chain[0], static _ => new CaptureClaim());
+            if (Interlocked.Exchange(ref rootClaim.Claimed, 1) != 0)
             {
-                members++;
+                return false;
+            }
+
+            for (var i = 1; i < chain.Count; i++)
+            {
+                var claim = _captured.GetValue(chain[i], static _ => new CaptureClaim());
+                Interlocked.Exchange(ref claim.Claimed, 1);
+            }
+
+            return true;
+        }
+    }
+
+    private static List<Exception> CollectExceptionChain(Exception root)
+    {
+        var collected = new List<Exception> { root };
+        var queue = new Queue<(Exception Exception, int Depth)>();
+        queue.Enqueue((root, 1));
+
+        while (queue.Count > 0 && collected.Count < MaxDedupeExceptions)
+        {
+            var (current, depth) = queue.Dequeue();
+            if (depth >= MaxDedupeDepth)
+            {
                 continue;
             }
 
-            if (current is AggregateException nested)
+            if (current is AggregateException aggregate)
             {
-                if (visited.Exists(seen => ReferenceEquals(seen, nested)))
+                var inners = aggregate.InnerExceptions;
+                for (var i = 0; i < inners.Count && collected.Count < MaxDedupeExceptions; i++)
                 {
-                    continue;
+                    EnqueueIfNew(inners[i], depth + 1, collected, queue);
                 }
 
-                visited.Add(nested);
-                for (var i = nested.InnerExceptions.Count - 1; i >= 0; i--)
+                if (collected.Count < MaxDedupeExceptions)
                 {
-                    var inner = nested.InnerExceptions[i];
-                    if (inner is not null)
-                    {
-                        stack.Push(inner);
-                    }
+                    EnqueueIfNew(aggregate.InnerException, depth + 1, collected, queue);
                 }
-
-                continue;
             }
-
-            return false;
+            else
+            {
+                EnqueueIfNew(current.InnerException, depth + 1, collected, queue);
+            }
         }
 
-        return members > 0;
+        return collected;
+    }
+
+    private static void EnqueueIfNew(
+        Exception? exception,
+        int depth,
+        List<Exception> collected,
+        Queue<(Exception Exception, int Depth)> queue)
+    {
+        if (exception is null || ContainsReference(collected, exception))
+        {
+            return;
+        }
+
+        collected.Add(exception);
+        queue.Enqueue((exception, depth));
+    }
+
+    private static bool ContainsReference(List<Exception> list, Exception target)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (ReferenceEquals(list[i], target))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool IsCaptured(Exception exception) =>
