@@ -28,11 +28,26 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Serilog" Version="4.4.2" />
+    <PackageReference Include="Serilog" Version="4.0.0" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Cronitor/Cronitor.csproj" />
   </ItemGroup>
+
+  <Target Name="VerifyCorePackageVersion" BeforeTargets="GenerateNuspec;Pack">
+    <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)/../Cronitor/Cronitor.csproj" Query="/Project/PropertyGroup/Version/text()">
+      <Output TaskParameter="Result" PropertyName="_CorePackageVersion" />
+    </XmlPeek>
+    <Error Condition="'$(_CorePackageVersion)' == ''"
+           Text="Cannot pack $(PackageId) $(Version): could not read Version from src/Cronitor/Cronitor.csproj." />
+    <PropertyGroup>
+      <_CorePackageVersionBase>$(_CorePackageVersion.Split('-')[0].Split('+')[0])</_CorePackageVersionBase>
+      <_ThisPackageVersionBase>$(Version.Split('-')[0].Split('+')[0])</_ThisPackageVersionBase>
+      <_CoreVersionComparison>$([System.Version]::Parse('$(_CorePackageVersionBase)').CompareTo($([System.Version]::Parse('$(_ThisPackageVersionBase)'))))</_CoreVersionComparison>
+    </PropertyGroup>
+    <Error Condition="'$(_CoreVersionComparison)' &lt; '0'"
+           Text="Cannot pack $(PackageId) $(Version) against Cronitor.Sdk $(_CorePackageVersion) (from src/Cronitor/Cronitor.csproj). Update Cronitor.Sdk's Version to at least $(Version) before packing." />
+  </Target>
 
 </Project>

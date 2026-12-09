@@ -240,4 +240,108 @@ public class SerilogSinkTests
         sink.Dispose();
         postDisposeLogger.Error("Error after sink dispose");
     }
+
+    [Fact]
+    public void AsScalarObjectUsesRenderedTextWithoutLeakingProperties()
+    {
+        CronitorEvent? observed = null;
+        using var harness = new CaptureHarness(o => o.BeforeSend = ev =>
+        {
+            observed = ev;
+            return ev;
+        });
+
+        using var logger = new LoggerConfiguration()
+            .Destructure.AsScalar<Credentials>()
+            .WriteTo.Cronitor(harness.Client)
+            .CreateLogger();
+
+        var credentials = new Credentials();
+        logger.ForContext("Login", credentials)
+            .Error(new InvalidOperationException("login failed"), "Login failed for {Creds}", credentials);
+
+        var ev = harness.Event();
+        var logentry = ev.GetProperty("logentry");
+        var param = Assert.Single(logentry.GetProperty("params").EnumerateArray());
+        Assert.Equal("Credentials(ada)", param.GetString());
+        Assert.Equal("Credentials(ada)", ev.GetProperty("extra").GetProperty("Login").GetString());
+
+        var serialized = logentry.GetRawText() + ev.GetProperty("extra").GetRawText();
+        Assert.DoesNotContain("hunter2-secret", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("Password", serialized, StringComparison.Ordinal);
+
+        Assert.NotNull(observed);
+        Assert.Equal("Credentials(ada)", Assert.IsType<string>(observed!.LogEntry?.Params?[0]));
+        Assert.Equal("Credentials(ada)", Assert.IsType<string>(observed.Extra["Login"]));
+    }
+
+    [Fact]
+    public void TemplateParamsKeepArgumentOrderAndDeduplicateRepeatedNames()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration()
+            .WriteTo.Cronitor(harness.Client)
+            .CreateLogger();
+
+        logger.Error("{1} before {0}", "first", "second");
+        logger.Error("{User} logged in; welcome {User}", "ada");
+        logger.Error("{Real} {0}", 1, 2);
+
+        var events = harness.Envelopes().Select(e => e.Event).ToList();
+        Assert.Equal(3, events.Count);
+
+        var positional = events[0].GetProperty("logentry").GetProperty("params").EnumerateArray()
+            .Select(p => p.GetString()).ToArray();
+        Assert.Equal(new[] { "first", "second" }, positional);
+
+        var repeated = events[1].GetProperty("logentry").GetProperty("params").EnumerateArray()
+            .Select(p => p.GetString()).ToArray();
+        Assert.Equal(new[] { "ada" }, repeated);
+
+        var mixed = events[2].GetProperty("logentry").GetProperty("params").EnumerateArray()
+            .Select(p => p.GetInt32()).ToArray();
+        Assert.Equal(new[] { 1, 2 }, mixed);
+    }
+
+    [Fact]
+    public void UnthrownExceptionHasNoInAppFramesFromSinkOrSerilog()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration()
+            .WriteTo.Cronitor(harness.Client)
+            .CreateLogger();
+
+        logger.Error(new InvalidOperationException("x"), "Failed");
+
+        var ex = Assert.Single(harness.Envelopes()).Exceptions.EnumerateArray().Single();
+        var frames = ex.GetProperty("stacktrace").GetProperty("frames").EnumerateArray().ToList();
+
+        Assert.DoesNotContain(frames, f =>
+            f.TryGetProperty("module", out var m)
+            && m.GetString() is { } module
+            && module.StartsWith("Cronitor.Serilog.", StringComparison.Ordinal)
+            && !module.StartsWith("Cronitor.Serilog.Tests", StringComparison.Ordinal));
+
+        Assert.DoesNotContain(frames, f =>
+            f.TryGetProperty("module", out var m)
+            && m.GetString() is { } module
+            && (string.Equals(module, "Serilog", StringComparison.Ordinal)
+                || module.StartsWith("Serilog.", StringComparison.Ordinal))
+            && f.GetProperty("in_app").GetBoolean());
+
+        Assert.Contains(frames, f =>
+            f.TryGetProperty("module", out var m)
+            && m.GetString() == typeof(SerilogSinkTests).FullName
+            && f.GetProperty("function").GetString() == nameof(UnthrownExceptionHasNoInAppFramesFromSinkOrSerilog)
+            && f.GetProperty("in_app").GetBoolean());
+    }
+
+    private sealed class Credentials
+    {
+        public string User { get; set; } = "ada";
+
+        public string Password { get; set; } = "hunter2-secret";
+
+        public override string ToString() => $"Credentials({User})";
+    }
 }

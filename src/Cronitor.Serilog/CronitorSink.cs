@@ -240,7 +240,9 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
         var tokens = logEvent.MessageTemplate?.Tokens;
         if (tokens is not null)
         {
-            var paramConverter = new SerilogValueConverter();
+            List<(string Name, int Position, int Order)>? templateProperties = null;
+            var allPositional = true;
+
             foreach (var token in tokens)
             {
                 if (token is not PropertyToken propertyToken)
@@ -254,14 +256,43 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
                     continue;
                 }
 
-                templateNames ??= new HashSet<string>(StringComparer.Ordinal);
-                templateNames.Add(name);
-
-                if (properties.TryGetValue(name, out var propValue)
-                    && (paramValues is null || paramValues.Count < EventBuilder.MaxLogEntryParams))
+                var isPositional = propertyToken.TryGetPositionalValue(out var position) && position >= 0;
+                if (!isPositional)
                 {
-                    paramValues ??= new List<object?>();
-                    paramValues.Add(paramConverter.Convert(propValue));
+                    allPositional = false;
+                }
+
+                templateNames ??= new HashSet<string>(StringComparer.Ordinal);
+                if (templateNames.Add(name))
+                {
+                    templateProperties ??= new List<(string Name, int Position, int Order)>();
+                    templateProperties.Add((name, isPositional ? position : -1, templateProperties.Count));
+                }
+            }
+
+            if (templateProperties is not null)
+            {
+                if (allPositional && templateProperties.Count > 1)
+                {
+                    templateProperties.Sort(static (left, right) =>
+                    {
+                        var comparison = left.Position.CompareTo(right.Position);
+                        return comparison != 0 ? comparison : left.Order.CompareTo(right.Order);
+                    });
+                }
+
+                var paramConverter = new SerilogValueConverter();
+                foreach (var entry in templateProperties)
+                {
+                    if (properties.TryGetValue(entry.Name, out var propValue))
+                    {
+                        paramValues ??= new List<object?>();
+                        paramValues.Add(paramConverter.Convert(propValue));
+                        if (paramValues.Count >= EventBuilder.MaxLogEntryParams)
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         }

@@ -466,6 +466,7 @@ builder.Services.AddSerilog((sp, lc) => lc
 - Events carry `logger` (`SourceContext`), `logentry` (`message` template, `formatted`, and template `params` converted to plain data), and non-template properties (excluding `SourceContext`) in `extra`.
 - Entries at or above `minimumBreadcrumbLevel` (default `LogEventLevel.Information`) are added as breadcrumbs on the active scope with `category` set to `SourceContext`.
 - SDK categories (`Cronitor` and `Cronitor.*`) and re-entrant log calls are ignored, `Emit` never throws, and disposing the sink does not dispose the `CronitorClient`.
+- Do not wrap `WriteTo.Cronitor(...)` in `Serilog.Sinks.Async` (`WriteTo.Async`) or any sink that emits from another thread: `CronitorClient` already sends events from a background queue and never blocks, and the sink relies on the logging thread's active scope and re-entrancy guard (scoped breadcrumbs and tags are taken from the emitting thread, and events written from a `BeforeSend` callback are only ignored on the calling thread). Do not log through the same logger at or above `minimumEventLevel` from inside `BeforeSend`.
 
 ## Configuring Monitors
 

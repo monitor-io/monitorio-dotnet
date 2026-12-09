@@ -63,7 +63,7 @@ internal sealed class SerilogValueConverter
             case null:
                 return null;
             case ScalarValue scalar:
-                return scalar.Value is string text ? Text(text) : scalar.Value;
+                return ConvertScalar(scalar);
         }
 
         if (depth > ExtraSanitizer.MaxDepth)
@@ -90,6 +90,40 @@ internal sealed class SerilogValueConverter
         {
             _open.Remove(value);
         }
+    }
+
+    private object? ConvertScalar(ScalarValue scalar) => scalar.Value switch
+    {
+        null => null,
+        string text => Text(text),
+        bool flag => flag,
+        int number => number,
+        long number => number,
+        decimal number => number,
+        byte or sbyte or short or ushort or uint => System.Convert.ToInt64(scalar.Value, CultureInfo.InvariantCulture),
+        ulong number => number <= long.MaxValue ? (long)number : Text(number.ToString(CultureInfo.InvariantCulture)),
+        double number => double.IsNaN(number) || double.IsInfinity(number)
+            ? Text(number.ToString(CultureInfo.InvariantCulture))
+            : number,
+        float number => float.IsNaN(number) || float.IsInfinity(number)
+            ? Text(number.ToString(CultureInfo.InvariantCulture))
+            : double.Parse(number.ToString("R", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture),
+        DateTime moment => Text(moment.ToString("O", CultureInfo.InvariantCulture)),
+        DateTimeOffset moment => Text(moment.ToString("O", CultureInfo.InvariantCulture)),
+        Guid guid => Text(guid.ToString()),
+        TimeSpan span => Text(span.ToString("c", CultureInfo.InvariantCulture)),
+        Uri uri => Text(uri.ToString()),
+        char ch => Text(ch.ToString()),
+        Enum enumValue => Text(enumValue.ToString()),
+        byte[] bytes => Text($"<{bytes.Length} bytes>"),
+        _ => RenderScalar(scalar),
+    };
+
+    private string RenderScalar(ScalarValue scalar)
+    {
+        using var writer = new CappedStringWriter(ExtraSanitizer.MaxStringLength);
+        scalar.Render(writer, null, CultureInfo.InvariantCulture);
+        return Text(writer.ToString());
     }
 
     private Dictionary<string, object?> ConvertStructure(StructureValue structure, int depth)
