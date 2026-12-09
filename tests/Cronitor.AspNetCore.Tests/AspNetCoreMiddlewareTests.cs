@@ -1532,7 +1532,7 @@ public class AspNetCoreMiddlewareTests
                     "https://app.example/next?token=MULTI2SECRET&ok=1",
                 },
                 true,
-                "https://app.example/files?paths=/docs,/img&token=[Filtered], https://app.example/next?token=[Filtered]&ok=1"
+                "https://app.example/files?paths=/docs,/img&token=[Filtered]&ok=1"
             ),
             (
                 "X-Original-URL",
@@ -1542,7 +1542,49 @@ public class AspNetCoreMiddlewareTests
                     "/other?token=MULTI4SECRET&ok=1",
                 },
                 false,
-                "/export?cols=/name,/email&api_key=[Filtered], /other?token=[Filtered]&ok=1"
+                "/export?cols=/name,/email&api_key=[Filtered]&ok=1"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/login?password=hunter,/PW1SECRET?x" },
+                true,
+                "https://app.example/login?password=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/cb?token=abc,/x?TOK0SECRET" },
+                true,
+                "https://app.example/cb?token=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/cb?token=abc,https://h/x?y=TOK1SECRET" },
+                true,
+                "https://app.example/cb?token=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://app.example/cb?client_secret=a, /x?CS1SECRET" },
+                true,
+                "https://app.example/cb?client_secret=[Filtered]"
+            ),
+            (
+                "X-Original-URL",
+                new[] { "/login?password=hunter,/PW2SECRET?x" },
+                false,
+                "/login?password=[Filtered]"
+            ),
+            (
+                "Referer",
+                new[] { "https://a/?x=1, https://b/?token=SPLIT1SECRET" },
+                true,
+                "https://a/?x=1, https://b/?token=[Filtered]"
+            ),
+            (
+                "X-Original-URL",
+                new[] { "/a?x=1,/b?api_key=SPLIT2SECRET" },
+                false,
+                "/a?x=1,/b?api_key=[Filtered]"
             ),
         };
 

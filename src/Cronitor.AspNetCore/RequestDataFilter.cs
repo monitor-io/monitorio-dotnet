@@ -477,6 +477,7 @@ internal static class RequestDataFilter
         var sb = new StringBuilder(value.Length);
         var segmentStart = 0;
         var searchPos = 0;
+        var scanner = new SegmentQueryScanner(0);
         while (searchPos < value.Length)
         {
             var comma = value.IndexOf(',', searchPos);
@@ -493,12 +494,14 @@ internal static class RequestDataFilter
 
             var nextComma = value.IndexOf(',', nextStart);
             var candidateEnd = nextComma >= 0 ? nextComma : value.Length;
-            if (StartsUrlHeaderEntryWithQuery(value, nextStart, candidateEnd))
+            if (StartsUrlHeaderEntryWithQuery(value, nextStart, candidateEnd)
+                && !scanner.IsCommaInSensitiveParameter(value, comma))
             {
                 sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart)));
                 sb.Append(value, comma, nextStart - comma);
                 segmentStart = nextStart;
                 searchPos = nextStart;
+                scanner = new SegmentQueryScanner(nextStart);
             }
             else
             {
@@ -616,6 +619,78 @@ internal static class RequestDataFilter
 
         return value[start] == '/'
             || value.IndexOf("://", start, prefixLength, StringComparison.Ordinal) >= 0;
+    }
+
+    private struct SegmentQueryScanner
+    {
+        private int _scannedPos;
+        private int _queryIndex;
+        private bool _inFragment;
+        private int _paramStart;
+        private int _paramEqIndex;
+        private bool _hasCheckedKey;
+        private bool _isSensitiveKey;
+
+        public SegmentQueryScanner(int start)
+        {
+            _scannedPos = start;
+            _queryIndex = -1;
+            _inFragment = false;
+            _paramStart = -1;
+            _paramEqIndex = -1;
+            _hasCheckedKey = false;
+            _isSensitiveKey = false;
+        }
+
+        public bool IsCommaInSensitiveParameter(string value, int comma)
+        {
+            while (_scannedPos < comma)
+            {
+                var ch = value[_scannedPos];
+                if (_queryIndex < 0)
+                {
+                    if (ch == '?')
+                    {
+                        _queryIndex = _scannedPos;
+                        _paramStart = _scannedPos + 1;
+                    }
+                }
+                else if (!_inFragment)
+                {
+                    if (ch == '#')
+                    {
+                        _inFragment = true;
+                    }
+                    else if (ch == '&' || ch == ';')
+                    {
+                        _paramStart = _scannedPos + 1;
+                        _paramEqIndex = -1;
+                        _hasCheckedKey = false;
+                        _isSensitiveKey = false;
+                    }
+                    else if (ch == '=' && _paramEqIndex < 0)
+                    {
+                        _paramEqIndex = _scannedPos;
+                    }
+                }
+
+                _scannedPos++;
+            }
+
+            if (_queryIndex < 0 || _inFragment || _paramEqIndex <= _paramStart)
+            {
+                return false;
+            }
+
+            if (!_hasCheckedKey)
+            {
+                var rawKey = value.Substring(_paramStart, _paramEqIndex - _paramStart);
+                _isSensitiveKey = IsSensitiveParameterName(TryUrlDecode(rawKey));
+                _hasCheckedKey = true;
+            }
+
+            return _isSensitiveKey;
+        }
     }
 
     internal static string FilterUrlQuery(string value)
