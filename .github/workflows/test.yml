@@ -28,7 +28,9 @@ jobs:
       # reference (net8.0). Compile netstandard2.0 here so that surface
       # still has to build.
       - name: Build library
-        run: dotnet build src/Cronitor/Cronitor.csproj --no-restore
+        run: |
+          dotnet build src/Cronitor/Cronitor.csproj --no-restore
+          dotnet build src/Cronitor.AspNetCore/Cronitor.AspNetCore.csproj --no-restore
 
   build:
     name: build (${{ matrix.dotnet-version }})

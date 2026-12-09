@@ -27,6 +27,14 @@ All notable changes to this project are documented in this file.
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
   on host shutdown.
+- New `Cronitor.Sdk.AspNetCore` package (`Cronitor.AspNetCore`, `net8.0`, v2.1.0):
+  `IServiceCollection.AddCronitorAspNetCore(...)`, `IApplicationBuilder.UseCronitor()`,
+  `WebApplicationBuilder` / `IWebHostBuilder` / `IHostBuilder` `UseCronitor(...)` overloads,
+  `CronitorAspNetCoreOptions`, per-request isolated scopes, unhandled exception and
+  `IExceptionHandlerFeature` capture (`AspNetCore.UnhandledException`, `handled: false`),
+  route-pattern `transaction` and MVC `route.controller`/`route.action` tags, lazy claims-based
+  `user` (respecting `SendDefaultPii`), filtered request headers/query/cookies and opt-in 8 KB
+  JSON/form body capture, and request-start `http` breadcrumbs.
 
 ### Changed
 

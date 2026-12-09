@@ -1,0 +1,63 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.AspNetCore.Http;
+
+namespace Cronitor.AspNetCore;
+
+/// <summary>Configuration options for the Cronitor ASP.NET Core middleware.</summary>
+public sealed class CronitorAspNetCoreOptions
+{
+    /// <summary>Maximum request body size buffered when <see cref="CaptureRequestBody"/> is enabled (8 KB).</summary>
+    public const int MaxRequestBodyBytes = 8 * 1024;
+
+    /// <summary>
+    /// Whether to buffer and attach <c>application/json</c> and form request bodies (up to 8 KB) to
+    /// captured error events. Credential-like keys are replaced with <c>[Filtered]</c>. Defaults to
+    /// <c>false</c>.
+    /// </summary>
+    public bool CaptureRequestBody { get; set; }
+
+    /// <summary>
+    /// Optional predicate evaluated at the start of each request. Return <c>true</c> to skip
+    /// Cronitor request scoping, breadcrumbs, and unhandled exception capture for the request.
+    /// </summary>
+    public Func<HttpContext, bool>? FilterRequest { get; set; }
+
+    /// <summary>
+    /// Predicates evaluated when the middleware intercepts an unhandled exception. If any predicate
+    /// returns <c>true</c>, the exception is not captured (it is still rethrown unchanged). By
+    /// default, ignores <see cref="OperationCanceledException"/> when
+    /// <see cref="HttpContext.RequestAborted"/> is cancelled, and <see cref="BadHttpRequestException"/>.
+    /// </summary>
+    public IList<Func<Exception, HttpContext, bool>> ExceptionFilters { get; set; } = CreateDefaultExceptionFilters();
+
+    /// <summary>
+    /// Whether to populate <see cref="CronitorScope.User"/> from <see cref="HttpContext.User"/>
+    /// claims and the connection remote IP address. When <c>null</c> (the default), follows
+    /// <see cref="CronitorOptions.SendDefaultPii"/>.
+    /// </summary>
+    public bool? IncludeUserFromClaims { get; set; }
+
+    /// <summary>Adds an exception filter that ignores exceptions matching <paramref name="filter"/>.</summary>
+    public void AddExceptionFilter(Func<Exception, bool> filter)
+    {
+        if (filter is null)
+        {
+            throw new ArgumentNullException(nameof(filter));
+        }
+
+        ExceptionFilters.Add((exception, _) => filter(exception));
+    }
+
+    /// <summary>Adds an exception filter that ignores exceptions of type <typeparamref name="TException"/>.</summary>
+    public void AddExceptionFilter<TException>() where TException : Exception =>
+        ExceptionFilters.Add(static (exception, _) => exception is TException);
+
+    private static List<Func<Exception, HttpContext, bool>> CreateDefaultExceptionFilters() =>
+        new()
+        {
+            static (exception, context) =>
+                exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested,
+            static (exception, _) => exception is BadHttpRequestException,
+        };
+}

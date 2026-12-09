@@ -10,6 +10,7 @@ In this guide:
 - [Sending Telemetry Events](#sending-telemetry-events)
 - [Error Tracking](#error-tracking)
 - [Logging and Hosting](#logging-and-hosting)
+- [ASP.NET Core](#aspnet-core)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Upgrading to 2.0](#upgrading-to-20)
@@ -368,6 +369,64 @@ var logger = loggerFactory.CreateLogger("MyApp.Orders");
 logger.LogInformation("Loading order {OrderId}", 1001);
 logger.LogError(ex, "Order {OrderId} failed", 1001);
 ```
+
+## ASP.NET Core
+
+Install the companion package `Cronitor.Sdk.AspNetCore` (targets `net8.0`, namespace `Cronitor.AspNetCore`):
+
+```
+dotnet add package Cronitor.Sdk.AspNetCore
+```
+
+Call `builder.UseCronitor()` on `WebApplication.CreateBuilder()`. It registers `CronitorClient`, `CronitorLoggerProvider`, shutdown flushing, and an `IStartupFilter` that places the Cronitor middleware first in the pipeline:
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+// Reads the "Cronitor" section from appsettings.json and CRONITOR_* env vars;
+// callbacks override both.
+builder.UseCronitor(
+    options =>
+    {
+        options.IngestKey = "<ingest key>";
+    },
+    aspNetCore =>
+    {
+        aspNetCore.CaptureRequestBody = false;
+    });
+
+var app = builder.Build();
+
+app.MapGet("/orders/{id:int}/checkout", (int id) =>
+{
+    throw new InvalidOperationException($"Checkout failed for {id}");
+});
+
+app.Run();
+```
+
+`IWebHostBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, and `services.AddCronitorAspNetCore(...)` are available for classic hosting setups. For explicit middleware placement, call `app.UseCronitor()`; calling it alongside `UseCronitor()` or `AddCronitorAspNetCore()` does not double-register the middleware.
+
+For every request, the middleware:
+
+- Isolates an `AsyncLocal` scope (`PushScope()`) so one request's user, tags, and breadcrumbs never leak into another.
+- Captures unhandled exceptions with mechanism `AspNetCore.UnhandledException`, `handled: false`, and level `error`, then rethrows so ASP.NET Core's own error handling (500 response, developer exception page, or `UseExceptionHandler`) is unchanged. Errors handled by `UseExceptionHandler` are captured once via `IExceptionHandlerFeature` with `handled: false` and deduplicated if already captured.
+- Attaches HTTP request details (`url`, `method`, filtered `query_string`, filtered `headers`, and `env`), the matched route template as `transaction` (e.g. `GET /orders/{id:int}/checkout`, falling back to `METHOD /path`), MVC `route.controller` / `route.action` tags, and a request-start `http` breadcrumb. Request status codes are not captured as events.
+
+#### PII defaults
+
+`CronitorOptions.SendDefaultPii` is `false` by default:
+
+- **With PII off**: `user`, `cookies`, `env.REMOTE_ADDR`, and client-address forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`) are omitted.
+- **Always filtered**: credential-like headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`, and any header containing `token`, `secret`, `password`, `key`, or `auth`) and credential-like query parameters (`password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `access_token`, `auth`, `authorization`, `key`, `sig`, `signature`, `session`, `sid`, `card`, `cvv`, `ssn`) have their values replaced with `[Filtered]`.
+- **With PII on (`SendDefaultPii = true`)**: `user` is populated from `HttpContext.User` claims (`NameIdentifier`, `Name`, `Email`) and `Connection.RemoteIpAddress`, `env.REMOTE_ADDR` and client-IP forwarding headers are included, and `cookies` are attached with session/auth/token/CSRF cookie values replaced with `[Filtered]`.
+
+#### ASP.NET Core options (`CronitorAspNetCoreOptions`)
+
+- `CaptureRequestBody` (default `false`): when `true`, buffers and rewinds (`EnableBuffering`) `application/json` and form bodies up to 8 KB, replacing values of credential-like keys with `[Filtered]`. Bodies are never read or buffered when `false`.
+- `FilterRequest` (`Func<HttpContext, bool>?`): return `true` to skip Cronitor scoping, breadcrumbs, and unhandled exception capture for a request.
+- `ExceptionFilters` (`IList<Func<Exception, HttpContext, bool>>`, plus `AddExceptionFilter(...)` / `AddExceptionFilter<T>()`): return `true` to ignore an exception. By default ignores `OperationCanceledException` when `HttpContext.RequestAborted` is cancelled, and `BadHttpRequestException`.
+- `IncludeUserFromClaims` (`bool?`, default `null`): overrides whether `HttpContext.User` claims and IP are attached; follows `CronitorOptions.SendDefaultPii` when `null`.
 
 ## Configuring Monitors
 
