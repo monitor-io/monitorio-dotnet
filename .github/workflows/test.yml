@@ -31,6 +31,7 @@ jobs:
         run: |
           dotnet build src/Cronitor/Cronitor.csproj --no-restore
           dotnet build src/Cronitor.AspNetCore/Cronitor.AspNetCore.csproj --no-restore
+          dotnet build src/Cronitor.Serilog/Cronitor.Serilog.csproj --no-restore
 
   build:
     name: build (${{ matrix.dotnet-version }})

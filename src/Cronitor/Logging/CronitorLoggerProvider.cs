@@ -16,7 +16,7 @@ namespace Cronitor;
 public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalScope
 {
     private const string OriginalFormatKey = "{OriginalFormat}";
-    private const int MaxBreadcrumbDataEntries = 100;
+    internal const int MaxBreadcrumbDataEntries = 100;
 
     private readonly CronitorClient _client;
     private readonly CronitorLoggingOptions _options;
@@ -128,9 +128,12 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         return copy;
     }
 
+    internal static bool IsSdkCategory(string? categoryName) =>
+        MatchesCategoryPrefix(categoryName, "Cronitor");
+
     private bool IsIgnoredCategory(string? categoryName)
     {
-        if (MatchesCategoryPrefix(categoryName, "Cronitor"))
+        if (IsSdkCategory(categoryName))
         {
             return true;
         }
@@ -206,6 +209,28 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             || (categoryName!.Length > prefix.Length
                 && categoryName.StartsWith(prefix, StringComparison.Ordinal)
                 && categoryName[prefix.Length] == '.'));
+
+    internal static string? FormatValue(object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (value is string text)
+        {
+            return text;
+        }
+
+        try
+        {
+            return Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     private sealed class CronitorLogger : ILogger
     {
@@ -694,28 +719,6 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 {
                     // Keep structured values read before enumeration failed.
                 }
-            }
-        }
-
-        private static string? FormatValue(object? value)
-        {
-            if (value is null)
-            {
-                return null;
-            }
-
-            if (value is string text)
-            {
-                return text;
-            }
-
-            try
-            {
-                return Convert.ToString(value, CultureInfo.InvariantCulture);
-            }
-            catch (Exception)
-            {
-                return null;
             }
         }
 

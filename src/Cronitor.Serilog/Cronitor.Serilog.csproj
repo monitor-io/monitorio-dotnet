@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <AssemblyName>Cronitor.Sdk.Serilog</AssemblyName>
+    <RootNamespace>Cronitor.Serilog</RootNamespace>
+    <PackageId>Cronitor.Sdk.Serilog</PackageId>
+    <Version>2.1.0</Version>
+    <Authors>Cronitor</Authors>
+    <Company>Cronitor</Company>
+    <Description>Official Cronitor Serilog sink: captures Serilog errors as Cronitor events and records log entries as scope breadcrumbs.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/cronitorio/cronitor-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/cronitorio/cronitor-dotnet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>cronitor;monitoring;serilog;logging;errors;telemetry</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="4.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Cronitor/Cronitor.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -35,6 +35,11 @@ All notable changes to this project are documented in this file.
   route-pattern `transaction` and MVC `route.controller`/`route.action` tags, lazy claims-based
   `user` (respecting `SendDefaultPii`), filtered request headers/query/cookies and opt-in 8 KB
   JSON/form body capture, and request-start `http` breadcrumbs.
+- New `Cronitor.Sdk.Serilog` package (`Cronitor.Serilog` / `Serilog.WriteTo.Cronitor`,
+  `netstandard2.0` and `net8.0`, v2.1.0): `CronitorSink` (`ILogEventSink`) and
+  `LoggerSinkConfiguration.Cronitor(...)` with exception (`Serilog`, `handled: true`) and message
+  event capture, `SourceContext` `logger`, structured `logentry` (`message`, `formatted`, `params`)
+  and `extra` conversion, active-scope breadcrumbs, and SDK-category / re-entrancy suppression.
 
 ### Changed
 

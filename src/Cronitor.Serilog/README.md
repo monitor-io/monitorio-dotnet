@@ -1,0 +1,48 @@
+# Cronitor.Sdk.Serilog
+
+Official Cronitor Serilog sink for [Cronitor.Sdk](https://www.nuget.org/packages/Cronitor.Sdk).
+
+## Installation
+
+```
+dotnet add package Cronitor.Sdk.Serilog
+```
+
+The package id is `Cronitor.Sdk.Serilog`; the `WriteTo.Cronitor(...)` extension lives in the `Serilog` namespace and `CronitorSink` lives in `Cronitor.Serilog`. It targets `netstandard2.0` and `net8.0` and pulls in `Cronitor.Sdk`.
+
+## Quick Start
+
+```csharp
+using Cronitor;
+using Serilog;
+
+var cronitor = new CronitorClient(new CronitorOptions
+{
+    IngestKey = "<ingest key>", // or CRONITOR_INGEST_KEY
+});
+
+using var logger = new LoggerConfiguration()
+    .WriteTo.Cronitor(cronitor)
+    .CreateLogger();
+
+logger.Information("Loading order {OrderId}", 1001); // recorded as a breadcrumb
+logger.Error(ex, "Order {OrderId} failed", 1001);  // captured as an error event
+```
+
+## Dependency Injection / Generic Host
+
+`UseSerilog()` replaces `Microsoft.Extensions.Logging` providers, so `AddCronitor()`'s `ILoggerProvider` is not invoked when Serilog handles host logging. Wire the sink to the registered `CronitorClient` with `AddSerilog`:
+
+```csharp
+builder.UseCronitor(options => options.IngestKey = "<ingest key>");
+
+builder.Services.AddSerilog((sp, lc) => lc
+    .WriteTo.Cronitor(sp.GetRequiredService<CronitorClient>()));
+```
+
+## Behavior
+
+- **Events**: entries at or above `minimumEventLevel` (default `LogEventLevel.Error`) with an exception are captured as exception events (`mechanism: "Serilog"`, `handled: true`); entries without an exception are captured as message events when `captureMessagesWithoutException` is `true` (default).
+- **Structured data**: events carry `logger` (`SourceContext`), `logentry` (`message` template, `formatted`, and template `params`), and non-template properties (excluding `SourceContext`) in `extra`.
+- **Breadcrumbs**: entries at or above `minimumBreadcrumbLevel` (default `LogEventLevel.Information`) are added to the active scope with `category` set to `SourceContext`.
+- **Safety**: SDK logs (`Cronitor` / `Cronitor.*`) and re-entrant logs are ignored, `Emit` never throws, and disposing the sink does not dispose the `CronitorClient`.
