@@ -19,6 +19,8 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         "Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware";
     private const string HostingDiagnosticsCategory =
         "Microsoft.AspNetCore.Hosting.Diagnostics";
+    private const string HostFilteringCategory =
+        "Microsoft.AspNetCore.HostFiltering";
     private const string KestrelCategory =
         "Microsoft.AspNetCore.Server.Kestrel";
 
@@ -46,8 +48,13 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             services.Configure(configure);
         }
 
-        CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostingDiagnosticsCategory);
+        CronitorLoggingBuilderExtensions.AddIgnoredCategory(services, HostingDiagnosticsCategory);
         CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, KestrelCategory);
+        CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostFilteringCategory);
+        CronitorLoggingBuilderExtensions.AddCategoryInterceptor(
+            services,
+            DeveloperExceptionPageMiddlewareCategory,
+            CreateDeveloperPageInterceptor);
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, CronitorAspNetCoreLogFilterSetup>());
         services.TryAddEnumerable(
@@ -55,6 +62,13 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
 
         services.TryAddEnumerable(ServiceDescriptor.Transient<IStartupFilter, CronitorStartupFilter>());
         return services;
+    }
+
+    private static Action<CronitorClient, LogLevel, Exception?> CreateDeveloperPageInterceptor(IServiceProvider services)
+    {
+        var options = services.GetService<IOptions<CronitorAspNetCoreOptions>>()?.Value ?? new CronitorAspNetCoreOptions();
+        return (client, logLevel, exception) =>
+            CronitorMiddleware.HandleDeveloperPageLog(client, options, logLevel, exception);
     }
 
     private sealed class CronitorAspNetCoreOptionsSetup : IConfigureOptions<CronitorAspNetCoreOptions>
@@ -91,7 +105,6 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         public void Configure(LoggerFilterOptions options)
         {
             options.AddFilter<CronitorLoggerProvider>(ExceptionHandlerMiddlewareCategory, LogLevel.None);
-            options.AddFilter<CronitorLoggerProvider>(DeveloperExceptionPageMiddlewareCategory, LogLevel.None);
         }
     }
 }

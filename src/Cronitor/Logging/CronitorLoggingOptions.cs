@@ -10,7 +10,9 @@ namespace Cronitor;
 /// </summary>
 public sealed class CronitorLoggingOptions
 {
+    private List<string>? _ignoredCategories;
     private List<string>? _ignoredBreadcrumbCategories;
+    private List<CronitorLogCategoryInterceptor>? _categoryInterceptors;
 
     /// <summary>
     /// Minimum <see cref="LogLevel"/> captured as an error or message event. Defaults to
@@ -30,24 +32,66 @@ public sealed class CronitorLoggingOptions
     /// </summary>
     public bool CaptureMessagesWithoutException { get; set; } = true;
 
+    internal IReadOnlyList<string>? IgnoredCategories => _ignoredCategories;
+
     internal IReadOnlyList<string>? IgnoredBreadcrumbCategories => _ignoredBreadcrumbCategories;
 
-    internal void IgnoreBreadcrumbCategory(string categoryPrefix)
+    internal IReadOnlyList<CronitorLogCategoryInterceptor>? CategoryInterceptors => _categoryInterceptors;
+
+    internal void IgnoreCategory(string categoryPrefix) =>
+        AddUniqueCategory(ref _ignoredCategories, categoryPrefix);
+
+    internal void IgnoreBreadcrumbCategory(string categoryPrefix) =>
+        AddUniqueCategory(ref _ignoredBreadcrumbCategories, categoryPrefix);
+
+    internal void AddCategoryInterceptor(string categoryPrefix, Action<CronitorClient, LogLevel, Exception?> handler)
+    {
+        if (string.IsNullOrEmpty(categoryPrefix) || handler is null)
+        {
+            return;
+        }
+
+        _categoryInterceptors ??= new List<CronitorLogCategoryInterceptor>();
+        for (var i = 0; i < _categoryInterceptors.Count; i++)
+        {
+            if (string.Equals(_categoryInterceptors[i].CategoryPrefix, categoryPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        _categoryInterceptors.Add(new CronitorLogCategoryInterceptor(categoryPrefix, handler));
+    }
+
+    private static void AddUniqueCategory(ref List<string>? list, string categoryPrefix)
     {
         if (string.IsNullOrEmpty(categoryPrefix))
         {
             return;
         }
 
-        _ignoredBreadcrumbCategories ??= new List<string>();
-        for (var i = 0; i < _ignoredBreadcrumbCategories.Count; i++)
+        list ??= new List<string>();
+        for (var i = 0; i < list.Count; i++)
         {
-            if (string.Equals(_ignoredBreadcrumbCategories[i], categoryPrefix, StringComparison.Ordinal))
+            if (string.Equals(list[i], categoryPrefix, StringComparison.Ordinal))
             {
                 return;
             }
         }
 
-        _ignoredBreadcrumbCategories.Add(categoryPrefix);
+        list.Add(categoryPrefix);
     }
+}
+
+internal readonly struct CronitorLogCategoryInterceptor
+{
+    public CronitorLogCategoryInterceptor(string categoryPrefix, Action<CronitorClient, LogLevel, Exception?> handler)
+    {
+        CategoryPrefix = categoryPrefix;
+        Handler = handler;
+    }
+
+    public string CategoryPrefix { get; }
+
+    public Action<CronitorClient, LogLevel, Exception?> Handler { get; }
 }

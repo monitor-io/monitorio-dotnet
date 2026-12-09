@@ -1,15 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Security.Claims;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 
@@ -20,6 +23,7 @@ internal sealed class CronitorMiddleware
     internal const string UnhandledExceptionMechanism = "AspNetCore.UnhandledException";
 
     private static readonly object ActiveItemKey = new();
+    private static readonly AsyncLocal<ActiveRequest?> CurrentRequest = new();
 
     private readonly RequestDelegate _next;
     private readonly CronitorClient? _client;
@@ -42,6 +46,9 @@ internal sealed class CronitorMiddleware
 
         if (ShouldSkipRequest(context, _options))
         {
+            var skippedRequest = new ActiveRequest(context, skipped: true);
+            var previousSkipped = CurrentRequest.Value;
+            CurrentRequest.Value = skippedRequest;
             try
             {
                 await _next(context).ConfigureAwait(false);
@@ -50,6 +57,11 @@ internal sealed class CronitorMiddleware
             {
                 _client.SuppressException(ex);
                 throw;
+            }
+            finally
+            {
+                skippedRequest.Complete();
+                CurrentRequest.Value = previousSkipped;
             }
 
             return;
@@ -74,6 +86,17 @@ internal sealed class CronitorMiddleware
         }
 
         var state = new RequestScopeState(context, method, url, displayPath, pathBase, rawQuery, bufferedBody);
+        var activeRequest = new ActiveRequest(context, skipped: false);
+        var previousRequest = CurrentRequest.Value;
+        CurrentRequest.Value = activeRequest;
+
+        var originalRequestFeature = context.Features.Get<IHttpRequestFeature>();
+        RequestTrackingFeature? trackingFeature = null;
+        if (originalRequestFeature is not null)
+        {
+            trackingFeature = new RequestTrackingFeature(context, originalRequestFeature, state);
+            context.Features.Set<IHttpRequestFeature>(trackingFeature);
+        }
 
         using var scopePop = _client.PushScope();
         try
@@ -108,6 +131,14 @@ internal sealed class CronitorMiddleware
         }
         finally
         {
+            if (trackingFeature is not null
+                && ReferenceEquals(context.Features.Get<IHttpRequestFeature>(), trackingFeature))
+            {
+                context.Features.Set(originalRequestFeature);
+            }
+
+            activeRequest.Complete();
+            CurrentRequest.Value = previousRequest;
             state.Complete();
             context.Items.Remove(ActiveItemKey);
         }
@@ -162,6 +193,33 @@ internal sealed class CronitorMiddleware
         return false;
     }
 
+    internal static void HandleDeveloperPageLog(
+        CronitorClient client,
+        CronitorAspNetCoreOptions options,
+        LogLevel logLevel,
+        Exception? exception)
+    {
+        if (exception is null || logLevel == LogLevel.None)
+        {
+            return;
+        }
+
+        var active = CurrentRequest.Value;
+        var context = active?.Context;
+        if (active is null || context is null)
+        {
+            return;
+        }
+
+        if (active.Skipped)
+        {
+            client.SuppressException(exception);
+            return;
+        }
+
+        TryCaptureUnhandled(exception, context, client, options);
+    }
+
     internal static void TryCaptureUnhandled(
         Exception exception,
         HttpContext context,
@@ -199,9 +257,7 @@ internal sealed class CronitorMiddleware
 
         var sendDefaultPii = _client!.Options.SendDefaultPii;
         var exceptionFeature = GetExceptionFeature(context);
-        var endpoint = exceptionFeature is not null
-            ? exceptionFeature.Endpoint
-            : context.GetEndpoint();
+        var endpoint = ResolveEndpoint(context, state, exceptionFeature);
 
         if (scope.Request is null)
         {
@@ -301,7 +357,7 @@ internal sealed class CronitorMiddleware
         Endpoint? endpoint,
         IExceptionHandlerFeature? exceptionFeature)
     {
-        var pathBase = ResolvePathBase(context, state, exceptionFeature);
+        var pathBase = ResolvePathBase(context, state);
 
         if (endpoint is RouteEndpoint routeEndpoint
             && !string.IsNullOrEmpty(routeEndpoint.RoutePattern.RawText))
@@ -333,10 +389,42 @@ internal sealed class CronitorMiddleware
         context.Features.Get<IExceptionHandlerPathFeature>()
         ?? context.Features.Get<IExceptionHandlerFeature>();
 
-    private static string ResolvePathBase(
+    private static Endpoint? ResolveEndpoint(
         HttpContext context,
         RequestScopeState state,
         IExceptionHandlerFeature? exceptionFeature)
+    {
+        if (exceptionFeature is null)
+        {
+            return context.GetEndpoint();
+        }
+
+        if (exceptionFeature.Endpoint is { } featureEndpoint)
+        {
+            return featureEndpoint;
+        }
+
+        if (state.ExceptionReexecuted)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(exceptionFeature.Path))
+        {
+            var currentPath = context.Request.Path.Value;
+            var expectedPath = context.Request.PathBase.HasValue || state.PathBase.Length == 0
+                ? exceptionFeature.Path
+                : BuildDisplayPath(state.PathBase, exceptionFeature.Path);
+            if (!string.Equals(currentPath, expectedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+
+        return context.GetEndpoint();
+    }
+
+    private static string ResolvePathBase(HttpContext context, RequestScopeState state)
     {
         var currentPathBase = context.Request.PathBase.Value;
         if (!string.IsNullOrEmpty(currentPathBase))
@@ -344,51 +432,7 @@ internal sealed class CronitorMiddleware
             return currentPathBase!;
         }
 
-        if (state.PathBase.Length > 0)
-        {
-            return state.PathBase;
-        }
-
-        if (exceptionFeature is not null
-            && TryExtractPathBase(state.DisplayPath, exceptionFeature.Path, out var inferred))
-        {
-            return inferred;
-        }
-
-        return string.Empty;
-    }
-
-    private static bool TryExtractPathBase(string fullPath, string? relativePath, out string pathBase)
-    {
-        pathBase = string.Empty;
-        if (string.IsNullOrEmpty(fullPath))
-        {
-            return false;
-        }
-
-        if (string.IsNullOrEmpty(relativePath))
-        {
-            if (fullPath.Length > 1 && fullPath[0] == '/')
-            {
-                pathBase = fullPath;
-                return true;
-            }
-
-            return false;
-        }
-
-        if (fullPath.Length > relativePath!.Length
-            && fullPath.EndsWith(relativePath, StringComparison.OrdinalIgnoreCase))
-        {
-            var prefixLength = fullPath.Length - relativePath.Length;
-            if (relativePath[0] == '/' || fullPath[prefixLength - 1] == '/')
-            {
-                pathBase = fullPath.Substring(0, prefixLength).TrimEnd('/');
-                return pathBase.Length > 0;
-            }
-        }
-
-        return false;
+        return state.PathBase;
     }
 
     private static bool HasConventionalRouteParameters(RoutePattern routePattern)
@@ -693,9 +737,113 @@ internal sealed class CronitorMiddleware
         public MediaTypeHeaderValue MediaType { get; }
     }
 
+    private sealed class ActiveRequest
+    {
+        private HttpContext? _context;
+
+        public ActiveRequest(HttpContext context, bool skipped)
+        {
+            _context = context;
+            Skipped = skipped;
+        }
+
+        public HttpContext? Context => Volatile.Read(ref _context);
+
+        public bool Skipped { get; }
+
+        public void Complete() => Interlocked.Exchange(ref _context, null);
+    }
+
+    private sealed class RequestTrackingFeature : IHttpRequestFeature
+    {
+        private readonly HttpContext _context;
+        private readonly IHttpRequestFeature _inner;
+        private readonly RequestScopeState _state;
+
+        public RequestTrackingFeature(HttpContext context, IHttpRequestFeature inner, RequestScopeState state)
+        {
+            _context = context;
+            _inner = inner;
+            _state = state;
+        }
+
+        public string Protocol
+        {
+            get => _inner.Protocol;
+            set => _inner.Protocol = value;
+        }
+
+        public string Scheme
+        {
+            get => _inner.Scheme;
+            set => _inner.Scheme = value;
+        }
+
+        public string Method
+        {
+            get => _inner.Method;
+            set => _inner.Method = value;
+        }
+
+        public string PathBase
+        {
+            get => _inner.PathBase;
+            set
+            {
+                var previous = _inner.PathBase ?? string.Empty;
+                _inner.PathBase = value;
+                if (!string.IsNullOrEmpty(value) && value.Length > previous.Length)
+                {
+                    _state.RecordPathBase(value);
+                }
+            }
+        }
+
+        public string Path
+        {
+            get => _inner.Path;
+            set
+            {
+                var previous = _inner.Path;
+                _inner.Path = value;
+                if (!string.Equals(previous, value, StringComparison.OrdinalIgnoreCase)
+                    && GetExceptionFeature(_context) is not null)
+                {
+                    _state.MarkExceptionReexecuted();
+                }
+            }
+        }
+
+        public string QueryString
+        {
+            get => _inner.QueryString;
+            set => _inner.QueryString = value;
+        }
+
+        public string RawTarget
+        {
+            get => _inner.RawTarget;
+            set => _inner.RawTarget = value;
+        }
+
+        public IHeaderDictionary Headers
+        {
+            get => _inner.Headers;
+            set => _inner.Headers = value;
+        }
+
+        public Stream Body
+        {
+            get => _inner.Body;
+            set => _inner.Body = value;
+        }
+    }
+
     private sealed class RequestScopeState
     {
         private HttpContext? _context;
+        private string _pathBase;
+        private int _exceptionReexecuted;
 
         public RequestScopeState(
             HttpContext context,
@@ -710,7 +858,7 @@ internal sealed class CronitorMiddleware
             Method = method;
             Url = url;
             DisplayPath = displayPath;
-            PathBase = pathBase;
+            _pathBase = pathBase;
             RawQuery = rawQuery;
             BufferedBody = bufferedBody;
         }
@@ -723,11 +871,17 @@ internal sealed class CronitorMiddleware
 
         public string DisplayPath { get; }
 
-        public string PathBase { get; }
+        public string PathBase => Volatile.Read(ref _pathBase);
+
+        public bool ExceptionReexecuted => Volatile.Read(ref _exceptionReexecuted) != 0;
 
         public string? RawQuery { get; }
 
         public BufferedBody? BufferedBody { get; }
+
+        public void RecordPathBase(string pathBase) => Volatile.Write(ref _pathBase, pathBase);
+
+        public void MarkExceptionReexecuted() => Volatile.Write(ref _exceptionReexecuted, 1);
 
         // Clear the HttpContext reference before Kestrel recycles it for another request.
         public void Complete() => Interlocked.Exchange(ref _context, null);

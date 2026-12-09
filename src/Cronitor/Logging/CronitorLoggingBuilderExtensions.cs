@@ -70,6 +70,25 @@ public static class CronitorLoggingBuilderExtensions
         AddDefaultFilter(services);
     }
 
+    internal static void AddIgnoredCategory(IServiceCollection services, string categoryPrefix)
+    {
+        if (services is null || string.IsNullOrEmpty(categoryPrefix))
+        {
+            return;
+        }
+
+        for (var i = 0; i < services.Count; i++)
+        {
+            if (services[i].ImplementationInstance is CronitorIgnoredCategory existing
+                && string.Equals(existing.CategoryPrefix, categoryPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        services.AddSingleton(new CronitorIgnoredCategory(categoryPrefix));
+    }
+
     internal static void AddIgnoredBreadcrumbCategory(IServiceCollection services, string categoryPrefix)
     {
         if (services is null || string.IsNullOrEmpty(categoryPrefix))
@@ -87,6 +106,28 @@ public static class CronitorLoggingBuilderExtensions
         }
 
         services.AddSingleton(new CronitorIgnoredBreadcrumbCategory(categoryPrefix));
+    }
+
+    internal static void AddCategoryInterceptor(
+        IServiceCollection services,
+        string categoryPrefix,
+        Func<IServiceProvider, Action<CronitorClient, LogLevel, Exception?>> handlerFactory)
+    {
+        if (services is null || string.IsNullOrEmpty(categoryPrefix) || handlerFactory is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < services.Count; i++)
+        {
+            if (services[i].ImplementationInstance is CronitorCategoryInterceptorRegistration existing
+                && string.Equals(existing.CategoryPrefix, categoryPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        services.AddSingleton(new CronitorCategoryInterceptorRegistration(categoryPrefix, handlerFactory));
     }
 
     private static void ReplaceProviderRegistration(
@@ -128,9 +169,19 @@ public static class CronitorLoggingBuilderExtensions
     private static CronitorLoggerProvider CreateProvider(IServiceProvider services)
     {
         var options = new CronitorLoggingOptions();
+        foreach (var ignored in services.GetServices<CronitorIgnoredCategory>())
+        {
+            options.IgnoreCategory(ignored.CategoryPrefix);
+        }
+
         foreach (var ignored in services.GetServices<CronitorIgnoredBreadcrumbCategory>())
         {
             options.IgnoreBreadcrumbCategory(ignored.CategoryPrefix);
+        }
+
+        foreach (var interceptor in services.GetServices<CronitorCategoryInterceptorRegistration>())
+        {
+            options.AddCategoryInterceptor(interceptor.CategoryPrefix, interceptor.HandlerFactory(services));
         }
 
         foreach (var configurator in services.GetServices<CronitorLoggingOptionsConfigurator>())
@@ -143,11 +194,33 @@ public static class CronitorLoggingBuilderExtensions
         return new CronitorLoggerProvider(client, options);
     }
 
+    private sealed class CronitorIgnoredCategory
+    {
+        public CronitorIgnoredCategory(string categoryPrefix) => CategoryPrefix = categoryPrefix;
+
+        public string CategoryPrefix { get; }
+    }
+
     private sealed class CronitorIgnoredBreadcrumbCategory
     {
         public CronitorIgnoredBreadcrumbCategory(string categoryPrefix) => CategoryPrefix = categoryPrefix;
 
         public string CategoryPrefix { get; }
+    }
+
+    private sealed class CronitorCategoryInterceptorRegistration
+    {
+        public CronitorCategoryInterceptorRegistration(
+            string categoryPrefix,
+            Func<IServiceProvider, Action<CronitorClient, LogLevel, Exception?>> handlerFactory)
+        {
+            CategoryPrefix = categoryPrefix;
+            HandlerFactory = handlerFactory;
+        }
+
+        public string CategoryPrefix { get; }
+
+        public Func<IServiceProvider, Action<CronitorClient, LogLevel, Exception?>> HandlerFactory { get; }
     }
 
     private sealed class CronitorLoggingOptionsConfigurator

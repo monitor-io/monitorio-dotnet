@@ -432,6 +432,43 @@ public class LoggingTests
         Assert.All(captured.Data.Values, v => Assert.Equal(EventBuilder.MaxValueLength, v.Length));
     }
 
+    [Fact]
+    public void IgnoredCategoriesAndCategoryInterceptorsBypassDefaultEventsAndBreadcrumbs()
+    {
+        using var harness = new CaptureHarness();
+        var intercepted = new List<(LogLevel Level, Exception? Exception)>();
+        var options = new CronitorLoggingOptions
+        {
+            MinimumEventLevel = LogLevel.Information,
+            MinimumBreadcrumbLevel = LogLevel.Information,
+        };
+        options.IgnoreCategory("Ignored.All");
+        options.IgnoreBreadcrumbCategory("Ignored.Crumbs");
+        options.AddCategoryInterceptor("Intercepted.Category", (_, level, ex) => intercepted.Add((level, ex)));
+
+        using var provider = new CronitorLoggerProvider(harness.Client, options);
+
+        var ignoredAll = provider.CreateLogger("Ignored.All.Sub");
+        Assert.False(ignoredAll.IsEnabled(LogLevel.Error));
+        ignoredAll.LogError(new InvalidOperationException("dropped"), "dropped");
+
+        var ignoredCrumbs = provider.CreateLogger("Ignored.Crumbs.Sub");
+        ignoredCrumbs.LogInformation("event-only");
+
+        var boom = new InvalidOperationException("intercepted");
+        var interceptedLogger = provider.CreateLogger("Intercepted.Category");
+        Assert.True(interceptedLogger.IsEnabled(LogLevel.Error));
+        interceptedLogger.LogError(boom, "intercepted");
+
+        var single = Assert.Single(intercepted);
+        Assert.Equal(LogLevel.Error, single.Level);
+        Assert.Same(boom, single.Exception);
+
+        var ev = Assert.Single(harness.Envelopes()).Event;
+        Assert.Equal("Ignored.Crumbs.Sub", ev.GetProperty("logger").GetString());
+        Assert.False(ev.TryGetProperty("breadcrumbs", out _));
+    }
+
     private sealed class ThrowingScope : IEnumerable<KeyValuePair<string, object?>>
     {
         public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Rewrite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -244,6 +245,11 @@ public class AspNetCoreMiddlewareTests
             var req = new HttpRequestMessage(
                 HttpMethod.Get,
                 "/inspect?page=1&author=ada&password=p1&passwd=p2&secret=s1&token=t1&api_key=k1&apikey=k2&access_token=a1&auth=a2&authorization=a3&key=k3&sig=sg1&signature=sg2&session=ss1&sid=sd1&card=c1&cvv=999&ssn=123");
+            req.Headers.TryAddWithoutValidation("User-Agent", "CronitorTest/1.0");
+            req.Headers.TryAddWithoutValidation("Accept-Language", "en-US");
+            req.Headers.TryAddWithoutValidation("If-None-Match", "\"etag-1\"");
+            req.Headers.TryAddWithoutValidation("X-Request-ID", "req-123");
+            req.Headers.TryAddWithoutValidation("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
             req.Headers.TryAddWithoutValidation("Authorization", "Bearer top-secret");
             req.Headers.TryAddWithoutValidation("Cookie", "session_id=s123; auth_token=t456; XSRF-TOKEN=x789; .AspNetCore.Cookies=c1; theme=dark; locale=en-US");
             req.Headers.TryAddWithoutValidation("Proxy-Authorization", "Basic abc");
@@ -262,7 +268,7 @@ public class AspNetCoreMiddlewareTests
             return req;
         }
 
-        // 1. Default (SendDefaultPii = false): no user, no cookies, no REMOTE_ADDR, no forwarding headers.
+        // 1. Default (SendDefaultPii = false): no user, no cookies, no REMOTE_ADDR, allowlisted headers only.
         await using (var noPiiApp = await KestrelTestApp.StartAsync(
             configureCore: o => o.SendDefaultPii = false,
             configureApp: AttachAuthMiddleware))
@@ -290,19 +296,20 @@ public class AspNetCoreMiddlewareTests
             }
 
             var headers = r.GetProperty("headers");
-            Assert.Equal("[Filtered]", headers.GetProperty("Authorization").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("Cookie").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("Proxy-Authorization").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("X-Api-Key").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("X-Auth-Token").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("X-Csrf-Token").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("X-Xsrf-Token").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("X-Custom-Secret").GetString());
-            Assert.Equal("trace-123", headers.GetProperty("X-App-Trace").GetString());
+            Assert.Equal("CronitorTest/1.0", headers.GetProperty("User-Agent").GetString());
+            Assert.Equal("en-US", headers.GetProperty("Accept-Language").GetString());
+            Assert.Equal("\"etag-1\"", headers.GetProperty("If-None-Match").GetString());
+            Assert.Equal("req-123", headers.GetProperty("X-Request-ID").GetString());
+            Assert.Equal("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", headers.GetProperty("traceparent").GetString());
 
-            foreach (var fwd in new[] { "X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", "X-Client-IP" })
+            foreach (var omitted in new[]
+                     {
+                         "Authorization", "Cookie", "Proxy-Authorization", "X-Api-Key", "X-Auth-Token",
+                         "X-Csrf-Token", "X-Xsrf-Token", "X-Custom-Secret", "X-App-Trace",
+                         "X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", "X-Client-IP",
+                     })
             {
-                Assert.False(headers.TryGetProperty(fwd, out _));
+                Assert.False(headers.TryGetProperty(omitted, out _), $"Expected {omitted} to be omitted when SendDefaultPii is false");
             }
 
             var env = r.GetProperty("env");
@@ -311,7 +318,7 @@ public class AspNetCoreMiddlewareTests
             Assert.False(env.TryGetProperty("REMOTE_ADDR", out _));
         }
 
-        // 2. SendDefaultPii = true: user from claims + IP, filtered cookies, REMOTE_ADDR, forwarding headers.
+        // 2. SendDefaultPii = true: user from claims + IP, filtered cookies, REMOTE_ADDR, denylist headers.
         await using (var piiApp = await KestrelTestApp.StartAsync(
             configureCore: o => o.SendDefaultPii = true,
             configureApp: AttachAuthMiddleware))
@@ -337,10 +344,18 @@ public class AspNetCoreMiddlewareTests
             Assert.Contains("locale=en-US", cookies);
 
             var headers = r.GetProperty("headers");
-            Assert.Equal("[Filtered]", headers.GetProperty("Authorization").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("Cookie").GetString());
+            foreach (var filtered in new[]
+                     {
+                         "Authorization", "Cookie", "Proxy-Authorization", "X-Api-Key", "X-Auth-Token",
+                         "X-Csrf-Token", "X-Xsrf-Token", "X-Custom-Secret",
+                     })
+            {
+                Assert.Equal("[Filtered]", headers.GetProperty(filtered).GetString());
+            }
+
             Assert.Equal("203.0.113.5", headers.GetProperty("X-Forwarded-For").GetString());
             Assert.Equal("203.0.113.5", headers.GetProperty("X-Real-IP").GetString());
+            Assert.Equal("trace-123", headers.GetProperty("X-App-Trace").GetString());
 
             Assert.Equal("127.0.0.1", r.GetProperty("env").GetProperty("REMOTE_ADDR").GetString());
         }
@@ -640,10 +655,12 @@ public class AspNetCoreMiddlewareTests
         {
             var req = new HttpRequestMessage(
                 HttpMethod.Get,
-                "/boom?keyword=hello&PHPSESSID=s1&jwt=j1&SAMLResponse=sm1&credential=c1&X-Amz-Credential=c2&accesskey=k1&privatekey=k2&signingkey=k3&bearer=b1&sso=o1");
+                "/boom?keyword=hello&country_code=US&zipcode=94107&code=reset-tok&otp=123456&passcode=4242&passphrase=horse&assertion=as1&client_assertion=ca1&code_verifier=pkce1&recovery=rec1&resetCode=rc1&ticket=tkt1&PHPSESSID=s1&jwt=j1&SAMLResponse=sm1&credential=c1&X-Amz-Credential=c2&accesskey=k1&privatekey=k2&signingkey=k3&bearer=b1&sso=o1");
             req.Headers.TryAddWithoutValidation("X-Original-Forwarded-For", "203.0.113.5");
             req.Headers.TryAddWithoutValidation("Fastly-Client-IP", "203.0.113.5");
             req.Headers.TryAddWithoutValidation("X-Azure-ClientIP", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("X-Azure-SocketIP", "203.0.113.5");
+            req.Headers.TryAddWithoutValidation("CloudFront-Viewer-Address", "203.0.113.5:46532");
             req.Headers.TryAddWithoutValidation("X-Envoy-External-Address", "203.0.113.5");
             req.Headers.TryAddWithoutValidation("Remote-Addr", "203.0.113.5");
             req.Headers.TryAddWithoutValidation("Remote-User", "ada");
@@ -654,14 +671,42 @@ public class AspNetCoreMiddlewareTests
             req.Headers.TryAddWithoutValidation("X-Amzn-Oidc-Data", "jwt-oidc-data");
             req.Headers.TryAddWithoutValidation("X-Goog-IAP-JWT-Assertion", "jwt-iap");
             req.Headers.TryAddWithoutValidation("Cf-Access-Jwt-Assertion", "jwt-cf");
+            req.Headers.TryAddWithoutValidation("X-authentik-email", "ada@example.com");
+            req.Headers.TryAddWithoutValidation("X-Pomerium-Claim-Email", "ada@example.com");
+            req.Headers.TryAddWithoutValidation("Authentication", "cred-1");
+            req.Headers.TryAddWithoutValidation("X-Authentication", "cred-2");
+            req.Headers.TryAddWithoutValidation("X-Authorisation", "cred-3");
+            req.Headers.TryAddWithoutValidation("X-OAuth", "cred-4");
+            req.Headers.TryAddWithoutValidation("X-Authn", "cred-5");
+            req.Headers.TryAddWithoutValidation("X-Api-Keys", "cred-6");
+            req.Headers.TryAddWithoutValidation("X-Keys", "cred-7");
+            req.Headers.TryAddWithoutValidation("X-Auth0-Client", "cred-8");
+            req.Headers.TryAddWithoutValidation("X-Keyid", "cred-9");
+            req.Headers.TryAddWithoutValidation("Accept-Token", "cred-10");
             req.Headers.TryAddWithoutValidation("X-Session-Id", "sess-123");
             req.Headers.TryAddWithoutValidation("Stripe-Signature", "sig-123");
             req.Headers.TryAddWithoutValidation("X-JWT-Assertion", "jwt-123");
             req.Headers.TryAddWithoutValidation("X-Keyword", "keep-me");
-            req.Headers.TryAddWithoutValidation("Referer", "https://app.example.com/reset?token=tok-1&password=pw-1&page=2#top");
+            req.Headers.TryAddWithoutValidation("X-Correlation-ID", "corr-1");
+            req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "navigate");
+            req.Headers.TryAddWithoutValidation("baggage", "env=prod");
+            req.Headers.TryAddWithoutValidation("X-Original-URL", "/reset?token=orig-1;session=orig-2&page=2");
+            req.Headers.TryAddWithoutValidation("X-Rewrite-URL", "/reset?code=rw-1&ok=1");
+            req.Headers.TryAddWithoutValidation("X-Waws-Unencoded-Url", "/reset?password=waws-1");
+            req.Headers.TryAddWithoutValidation("X-Envoy-Original-Path", "/reset?api_key=envoy-1");
+            req.Headers.TryAddWithoutValidation("X-Original-URI", "/reset?jwt=uri-1");
+            req.Headers.TryAddWithoutValidation("X-Forwarded-Uri", "/reset?secret=fwd-1");
+            req.Headers.TryAddWithoutValidation("Referer", "https://app.example.com/reset?token=tok-1;session=sem-1&password=pw-1&page=2#top");
             req.Headers.TryAddWithoutValidation("Origin", "https://app.example.com?jwt=tok-2&ok=1");
             return req;
         }
+
+        var credentialHeaders = new[]
+        {
+            "Authentication", "X-Authentication", "X-Authorisation", "X-OAuth", "X-Authn",
+            "X-Api-Keys", "X-Keys", "X-Auth0-Client", "X-Keyid",
+            "X-Session-Id", "Stripe-Signature", "X-JWT-Assertion", "X-Keyword",
+        };
 
         // SendDefaultPii = false + IncludeUserFromClaims = true on anonymous request.
         await using (var app = await KestrelTestApp.StartAsync(
@@ -683,7 +728,15 @@ public class AspNetCoreMiddlewareTests
             var request = ev.GetProperty("request");
             var qs = request.GetProperty("query_string").GetString()!;
             Assert.Contains("keyword=hello", qs);
-            foreach (var key in new[] { "PHPSESSID", "jwt", "SAMLResponse", "credential", "X-Amz-Credential", "accesskey", "privatekey", "signingkey", "bearer", "sso" })
+            Assert.Contains("country_code=US", qs);
+            Assert.Contains("zipcode=94107", qs);
+            foreach (var key in new[]
+                     {
+                         "code", "otp", "passcode", "passphrase", "assertion", "client_assertion",
+                         "code_verifier", "recovery", "resetCode", "ticket",
+                         "PHPSESSID", "jwt", "SAMLResponse", "credential", "X-Amz-Credential",
+                         "accesskey", "privatekey", "signingkey", "bearer", "sso",
+                     })
             {
                 Assert.Contains($"{key}=[Filtered]", qs);
             }
@@ -692,48 +745,61 @@ public class AspNetCoreMiddlewareTests
             foreach (var dropped in new[]
                      {
                          "X-Original-Forwarded-For", "Fastly-Client-IP", "X-Azure-ClientIP",
+                         "X-Azure-SocketIP", "CloudFront-Viewer-Address",
                          "X-Envoy-External-Address", "Remote-Addr", "Remote-User",
                          "X-MS-CLIENT-PRINCIPAL-NAME", "X-MS-CLIENT-PRINCIPAL-ID", "X-MS-CLIENT-PRINCIPAL",
                          "X-Amzn-Oidc-Identity", "X-Amzn-Oidc-Data", "X-Goog-IAP-JWT-Assertion", "Cf-Access-Jwt-Assertion",
-                     })
+                         "X-authentik-email", "X-Pomerium-Claim-Email",
+                         "X-Original-URL", "X-Rewrite-URL", "X-Waws-Unencoded-Url",
+                         "X-Envoy-Original-Path", "X-Original-URI", "X-Forwarded-Uri",
+                     }.Concat(credentialHeaders))
             {
                 Assert.False(headers.TryGetProperty(dropped, out _), $"Expected {dropped} to be omitted");
             }
 
-            Assert.Equal("[Filtered]", headers.GetProperty("X-Session-Id").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("Stripe-Signature").GetString());
-            Assert.Equal("[Filtered]", headers.GetProperty("X-JWT-Assertion").GetString());
-            Assert.Equal("keep-me", headers.GetProperty("X-Keyword").GetString());
-            Assert.Equal("https://app.example.com/reset?token=[Filtered]&password=[Filtered]&page=2#top", headers.GetProperty("Referer").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("Accept-Token").GetString());
+            Assert.Equal("corr-1", headers.GetProperty("X-Correlation-ID").GetString());
+            Assert.Equal("navigate", headers.GetProperty("Sec-Fetch-Mode").GetString());
+            Assert.Equal("env=prod", headers.GetProperty("baggage").GetString());
+            Assert.Equal("https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=2#top", headers.GetProperty("Referer").GetString());
             Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=1", headers.GetProperty("Origin").GetString());
 
             await app.Http.PostAsync("/form", new FormUrlEncodedContent(new Dictionary<string, string>
             {
+                ["Input.Code"] = "reset-token",
+                ["Input.TwoFactorCode"] = "123456",
+                ["Input.RecoveryCode"] = "ABCD-EFGH",
                 ["credential"] = "id-token",
                 ["SAMLResponse"] = "saml-blob",
+                ["country_code"] = "US",
                 ["keyword"] = "visible",
             }));
             await app.Http.PostAsync("/json", new StringContent(
-                """{"jwt":"j","privatekey":"p","signingkey":"s","accesskey":"a","credentials":{"u":"ada"},"keyword":"visible"}""",
+                """{"resetCode":"rc-1","twoFactorCode":"123456","twoFactorRecoveryCode":"ABCD-EFGH","jwt":"j","privatekey":"p","signingkey":"s","accesskey":"a","credentials":{"u":"ada"},"zipcode":"94107","keyword":"visible"}""",
                 Encoding.UTF8,
                 "application/json"));
 
             var events = app.Harness.Envelopes().Select(e => e.Event).ToList();
             var formData = events[1].GetProperty("request").GetProperty("data");
-            Assert.Equal("[Filtered]", formData.GetProperty("credential").GetString());
-            Assert.Equal("[Filtered]", formData.GetProperty("SAMLResponse").GetString());
+            foreach (var key in new[] { "Input.Code", "Input.TwoFactorCode", "Input.RecoveryCode", "credential", "SAMLResponse" })
+            {
+                Assert.Equal("[Filtered]", formData.GetProperty(key).GetString());
+            }
+
+            Assert.Equal("US", formData.GetProperty("country_code").GetString());
             Assert.Equal("visible", formData.GetProperty("keyword").GetString());
 
             var jsonData = events[2].GetProperty("request").GetProperty("data");
-            foreach (var key in new[] { "jwt", "privatekey", "signingkey", "accesskey", "credentials" })
+            foreach (var key in new[] { "resetCode", "twoFactorCode", "twoFactorRecoveryCode", "jwt", "privatekey", "signingkey", "accesskey", "credentials" })
             {
                 Assert.Equal("[Filtered]", jsonData.GetProperty(key).GetString());
             }
 
+            Assert.Equal("94107", jsonData.GetProperty("zipcode").GetString());
             Assert.Equal("visible", jsonData.GetProperty("keyword").GetString());
         }
 
-        // SendDefaultPii = true: non-JWT proxy headers sent; JWT-bearing headers remain [Filtered].
+        // SendDefaultPii = true: denylist mode; proxy/identity allowed, credential headers [Filtered], URL headers filtered.
         await using (var piiApp = await KestrelTestApp.StartAsync(
             configureCore: o => o.SendDefaultPii = true,
             configureApp: MapEndpoints))
@@ -744,13 +810,28 @@ public class AspNetCoreMiddlewareTests
 
             var headers = piiApp.Harness.Event().GetProperty("request").GetProperty("headers");
             Assert.Equal("203.0.113.5", headers.GetProperty("Fastly-Client-IP").GetString());
+            Assert.Equal("203.0.113.5", headers.GetProperty("X-Azure-SocketIP").GetString());
             Assert.Equal("ada@example.com", headers.GetProperty("X-MS-CLIENT-PRINCIPAL-NAME").GetString());
             Assert.Equal("uid-1", headers.GetProperty("X-MS-CLIENT-PRINCIPAL-ID").GetString());
             Assert.Equal("sub-1", headers.GetProperty("X-Amzn-Oidc-Identity").GetString());
+            Assert.Equal("ada@example.com", headers.GetProperty("X-Pomerium-Claim-Email").GetString());
             Assert.Equal("[Filtered]", headers.GetProperty("X-MS-CLIENT-PRINCIPAL").GetString());
             Assert.Equal("[Filtered]", headers.GetProperty("X-Amzn-Oidc-Data").GetString());
             Assert.Equal("[Filtered]", headers.GetProperty("X-Goog-IAP-JWT-Assertion").GetString());
             Assert.Equal("[Filtered]", headers.GetProperty("Cf-Access-Jwt-Assertion").GetString());
+            Assert.Equal("[Filtered]", headers.GetProperty("Accept-Token").GetString());
+
+            foreach (var cred in credentialHeaders)
+            {
+                Assert.Equal("[Filtered]", headers.GetProperty(cred).GetString());
+            }
+
+            Assert.Equal("/reset?token=[Filtered];session=[Filtered]&page=2", headers.GetProperty("X-Original-URL").GetString());
+            Assert.Equal("/reset?code=[Filtered]&ok=1", headers.GetProperty("X-Rewrite-URL").GetString());
+            Assert.Equal("/reset?password=[Filtered]", headers.GetProperty("X-Waws-Unencoded-Url").GetString());
+            Assert.Equal("/reset?api_key=[Filtered]", headers.GetProperty("X-Envoy-Original-Path").GetString());
+            Assert.Equal("/reset?jwt=[Filtered]", headers.GetProperty("X-Original-URI").GetString());
+            Assert.Equal("/reset?secret=[Filtered]", headers.GetProperty("X-Forwarded-Uri").GetString());
         }
     }
 
@@ -974,6 +1055,181 @@ public class AspNetCoreMiddlewareTests
             var ev = Assert.Single(envelopes).Event;
             Assert.Equal("GET /api/reexec", ev.GetProperty("transaction").GetString());
             Assert.EndsWith("/api/reexec", ev.GetProperty("request").GetProperty("url").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task DevelopmentShortCircuitFilterRegisteredFirstStillCapturesOnceAndHonorsFilters()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            environmentName: "Development",
+            addCronitorAspNetCore: false,
+            configureBuilder: b =>
+            {
+                b.Services.AddSingleton<IDeveloperPageExceptionFilter, ShortCircuitDeveloperPageFilter>();
+                b.Services.AddCronitorAspNetCore(a =>
+                {
+                    a.FilterRequest = ctx => ctx.Request.Path.StartsWithSegments("/health");
+                    a.AddExceptionFilter<CustomIgnoredException>();
+                });
+            },
+            configureApp: web =>
+            {
+                web.MapGet("/dev/{id:int}", (int id) => { throw new InvalidOperationException($"dev boom {id}"); });
+                web.MapGet("/health/boom", () => { throw new InvalidOperationException("health boom"); });
+                web.MapGet("/ignored", () => { throw new CustomIgnoredException("ignored boom"); });
+                web.MapGet("/bad", (int id) => Results.Ok(id));
+            });
+
+        using var filteredResp = await app.Http.GetAsync("/health/boom");
+        Assert.Equal((HttpStatusCode)418, filteredResp.StatusCode);
+
+        using var ignoredResp = await app.Http.GetAsync("/ignored");
+        Assert.Equal((HttpStatusCode)418, ignoredResp.StatusCode);
+
+        using var badResp = await app.Http.GetAsync("/bad?id=notanumber");
+        Assert.Equal((HttpStatusCode)418, badResp.StatusCode);
+
+        using var resp = await app.Http.GetAsync("/dev/8");
+        Assert.Equal((HttpStatusCode)418, resp.StatusCode);
+        Assert.Equal("custom-dev-page", await resp.Content.ReadAsStringAsync());
+
+        var envelopes = await WaitForEnvelopesAsync(app.Harness, 1);
+        await Task.Delay(150);
+        var envelope = Assert.Single(app.Harness.Envelopes());
+        Assert.Equal("GET /dev/{id:int}", envelope.Event.GetProperty("transaction").GetString());
+        var ex = Assert.Single(envelope.Exceptions.EnumerateArray());
+        Assert.Equal("AspNetCore.UnhandledException", ex.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task CustomExceptionHandlerFeatureWithoutEndpointFallsBackToCurrentRoute()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.UseRouting();
+                web.Use(async (ctx, next) =>
+                {
+                    try
+                    {
+                        await next();
+                    }
+                    catch (Exception ex)
+                    {
+                        ctx.Features.Set<IExceptionHandlerFeature>(new ExceptionHandlerFeature
+                        {
+                            Error = ex,
+                            Path = ctx.Request.Path.Value!,
+                        });
+                        ctx.Response.StatusCode = 500;
+                    }
+                });
+                web.MapGet("/orders/{id:int}", (int id) => { throw new InvalidOperationException($"order {id}"); });
+            });
+
+        using var response = await app.Http.GetAsync("/orders/12345");
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+        var ev = Assert.Single(await WaitForEnvelopesAsync(app.Harness, 1)).Event;
+        Assert.Equal("GET /orders/{id:int}", ev.GetProperty("transaction").GetString());
+    }
+
+    [Fact]
+    public async Task RewrittenPathWithAndWithoutExceptionHandlerProducesSameRouteTransaction()
+    {
+        var transactions = new List<string?>();
+        foreach (var withExceptionHandler in new[] { false, true })
+        {
+            await using var app = await KestrelTestApp.StartAsync(
+                configureApp: web =>
+                {
+                    if (withExceptionHandler)
+                    {
+                        web.UseExceptionHandler("/error");
+                    }
+
+                    web.UseRewriter(new RewriteOptions().AddRewrite("^tenant-acme/(.*)$", "$1", skipRemainingRules: true));
+                    web.UseRouting();
+                    web.Map("/error", () => Results.Text("handled", statusCode: 500));
+                    web.MapGet("/orders/{id:int}", (int id) => { throw new InvalidOperationException($"order {id}"); });
+                });
+
+            using var response = await app.Http.GetAsync("/tenant-acme/orders/5");
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+            var ev = Assert.Single(await WaitForEnvelopesAsync(app.Harness, 1)).Event;
+            transactions.Add(ev.GetProperty("transaction").GetString());
+        }
+
+        Assert.Equal("GET /orders/{id:int}", transactions[0]);
+        Assert.Equal(transactions[0], transactions[1]);
+    }
+
+    [Fact]
+    public async Task HostingDiagnosticsEventsAndHostFilteringBreadcrumbsAreIgnored()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b =>
+            {
+                b.Configuration["AllowedHosts"] = "good.example";
+                b.Logging.AddCronitor(o => o.MinimumEventLevel = LogLevel.Information);
+            },
+            configureApp: web =>
+            {
+                web.MapGet("/ok", () => Results.Ok("ok"));
+                web.MapGet("/boom", () => { throw new InvalidOperationException("bob boom"); });
+            });
+
+        using (var rejected = new HttpRequestMessage(HttpMethod.Get, "/ok"))
+        {
+            rejected.Headers.Host = "alice-tenant.example";
+            using var rejectedResp = await app.Http.SendAsync(rejected);
+            Assert.Equal(HttpStatusCode.BadRequest, rejectedResp.StatusCode);
+        }
+
+        using (var okReq = new HttpRequestMessage(HttpMethod.Get, "/ok?api_key=SECRETINFO1"))
+        {
+            okReq.Headers.Host = "good.example";
+            using var okResp = await app.Http.SendAsync(okReq);
+            Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+        }
+
+        using (var boomReq = new HttpRequestMessage(HttpMethod.Get, "/boom"))
+        {
+            boomReq.Headers.Host = "good.example";
+            using var boomResp = await app.Http.SendAsync(boomReq);
+            Assert.Equal(HttpStatusCode.InternalServerError, boomResp.StatusCode);
+        }
+
+        var envelopes = await WaitForEnvelopesAsync(app.Harness, 1);
+        await Task.Delay(200);
+        var allEnvelopes = app.Harness.Envelopes();
+        foreach (var env in allEnvelopes)
+        {
+            Assert.DoesNotContain("SECRETINFO1", env.Event.GetRawText(), StringComparison.Ordinal);
+            Assert.False(
+                env.Event.TryGetProperty("logger", out var loggerProp)
+                && string.Equals(loggerProp.GetString(), "Microsoft.AspNetCore.Hosting.Diagnostics", StringComparison.Ordinal));
+        }
+
+        var bob = Assert.Single(allEnvelopes, e =>
+            e.Event.TryGetProperty("exception", out _)
+            && e.Exceptions.EnumerateArray().Last().GetProperty("value").GetString() == "bob boom");
+        var bobCrumbs = bob.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()
+            .Select(c => c.GetRawText())
+            .ToList();
+        Assert.DoesNotContain(bobCrumbs, c => c.Contains("alice-tenant.example", StringComparison.Ordinal));
+        Assert.DoesNotContain(bobCrumbs, c => c.Contains("Microsoft.AspNetCore.HostFiltering", StringComparison.Ordinal));
+    }
+
+    private sealed class ShortCircuitDeveloperPageFilter : IDeveloperPageExceptionFilter
+    {
+        public async Task HandleExceptionAsync(ErrorContext errorContext, Func<ErrorContext, Task> next)
+        {
+            errorContext.HttpContext.Response.StatusCode = 418;
+            await errorContext.HttpContext.Response.WriteAsync("custom-dev-page");
         }
     }
 
