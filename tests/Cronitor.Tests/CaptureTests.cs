@@ -52,7 +52,17 @@ public class CaptureTests
         Assert.Equal("cronitor-dotnet", sent.GetProperty("sdk").GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Object, sent.GetProperty("tags").ValueKind);
         Assert.Equal(JsonValueKind.Object, sent.GetProperty("extra").ValueKind);
-        foreach (var unset in new[] { "release", "environment", "fingerprint", "message" })
+        Assert.False(string.IsNullOrEmpty(sent.GetProperty("release").GetString()));
+        Assert.False(string.IsNullOrEmpty(sent.GetProperty("environment").GetString()));
+        var contexts = sent.GetProperty("contexts");
+        Assert.Equal(".NET", contexts.GetProperty("runtime").GetProperty("name").GetString());
+        Assert.False(string.IsNullOrEmpty(contexts.GetProperty("runtime").GetProperty("version").GetString()));
+        Assert.False(string.IsNullOrEmpty(contexts.GetProperty("runtime").GetProperty("raw_description").GetString()));
+        Assert.False(string.IsNullOrEmpty(contexts.GetProperty("os").GetProperty("name").GetString()));
+        Assert.False(string.IsNullOrEmpty(contexts.GetProperty("os").GetProperty("version").GetString()));
+        Assert.False(string.IsNullOrEmpty(contexts.GetProperty("os").GetProperty("raw_description").GetString()));
+        Assert.Matches(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$", contexts.GetProperty("app").GetProperty("app_start_time").GetString());
+        foreach (var unset in new[] { "fingerprint", "message", "user", "request", "breadcrumbs", "transaction" })
         {
             Assert.False(sent.TryGetProperty(unset, out _), unset);
         }

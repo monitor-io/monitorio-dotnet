@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- Scoped error context: `CronitorScope`, `CronitorUser`, `CronitorRequest`, `CronitorBreadcrumb`,
+  `BreadcrumbLevel`, plus `ConfigureScope`, `PushScope` (`AsyncLocal`), `WithScope`, `SetUser`,
+  `SetTag`, `SetContext`, `SetExtra` and `AddBreadcrumb` on `CronitorClient`.
+- Default `runtime`, `os` and `app` contexts on every error event.
+- Global exception hooks (`AppDomain.CurrentDomain.UnhandledException` with a 2-second flush and
+  `TaskScheduler.UnobservedTaskException`) controlled by `CronitorOptions.CaptureUnhandledExceptions`.
+- `CronitorOptions.BeforeSend` (`CronitorEvent`) to inspect, modify or drop events before delivery.
+- `CronitorOptions.SampleRate` (`0.0`–`1.0`) applied per event before `BeforeSend`.
+- `CronitorOptions.MaxBreadcrumbs`, `InAppInclude`, `InAppExclude` and `SendDefaultPii`.
+- String-keyed `Exception.Data` entries sent in each exception's `mechanism.data`.
+- Automatic `release` (`<entry assembly>@<version>`) and `environment` (`DOTNET_ENVIRONMENT`,
+  `ASPNETCORE_ENVIRONMENT`, `"production"`) detection for error events only.
+
+### Changed
+
+- Duplicate `Exception` instances are dropped across all capture paths (manual, jobs and hooks).
+- Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
+  frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
+- Envelope trimming drops breadcrumbs and request data/cookies/headers before cutting stack frames.
+
 ## 2.0.0
 
 Adds error tracking. Read [Upgrading to 2.0](README.md#upgrading-to-20) before you upgrade

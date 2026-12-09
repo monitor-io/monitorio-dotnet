@@ -56,6 +56,88 @@ internal sealed class ExtraSanitizer
         return result;
     }
 
+    public static object? SanitizeValue(object? value) =>
+        value is null ? null : new ExtraSanitizer().Convert(value, 1);
+
+    public static Dictionary<string, object?>? SanitizeExceptionData(IDictionary? data)
+    {
+        if (data is null)
+        {
+            return null;
+        }
+
+        var result = new Dictionary<string, object?>();
+        var sanitizer = new ExtraSanitizer();
+        try
+        {
+            foreach (DictionaryEntry entry in data)
+            {
+                if (entry.Key is not string key || string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                if (!sanitizer.Take())
+                {
+                    break;
+                }
+
+                result[sanitizer.Key(key)] = sanitizer.Convert(entry.Value, 1);
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result.Count == 0 ? null : result;
+    }
+
+    public static Dictionary<string, object?> SanitizeContexts(IDictionary<string, object?>? contexts)
+    {
+        var result = new Dictionary<string, object?>();
+        if (contexts is null)
+        {
+            return result;
+        }
+
+        var sanitizer = new ExtraSanitizer();
+        try
+        {
+            foreach (var pair in contexts)
+            {
+                if (string.IsNullOrEmpty(pair.Key) || pair.Value is null)
+                {
+                    continue;
+                }
+
+                if (!sanitizer.Take())
+                {
+                    break;
+                }
+
+                var sanitized = sanitizer.Convert(pair.Value, 1);
+                if (sanitized is Dictionary<string, object?> map)
+                {
+                    if (map.Count > 0)
+                    {
+                        result[sanitizer.Key(pair.Key)] = map;
+                    }
+                }
+                else if (sanitized is not null)
+                {
+                    result[sanitizer.Key(pair.Key)] = new Dictionary<string, object?> { ["value"] = sanitized };
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
     private static string Unreadable(Exception exception)
     {
         var cause = exception is TargetInvocationException { InnerException: { } inner } ? inner : exception;

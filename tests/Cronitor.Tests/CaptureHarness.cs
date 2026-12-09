@@ -21,6 +21,7 @@ public sealed class CaptureHarness : IDisposable
             IngestUrl = CronitorOptions.DefaultIngestUrl,
             IngestTimeout = TimeSpan.FromSeconds(5),
             Release = null,
+            CaptureUnhandledExceptions = false,
             RetryBackoff = TimeSpan.Zero,
         };
         configure?.Invoke(options);

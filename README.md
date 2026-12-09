@@ -162,7 +162,47 @@ monitor.CaptureException(ex);
 monitor.CaptureMessage("Import finished with warnings", new CaptureOptions { Level = CaptureLevel.Warning });
 ```
 
-`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. Local variables are never sent. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event is trimmed to stay under 1 MB.
+`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set, when the same exception instance was already captured, when sampled out, or when dropped by `BeforeSend`). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, `runtime`, `os` and `app` contexts, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event is trimmed to stay under 1 MB (dropping frame source context, `extra`, breadcrumbs, request data/cookies/headers, and finally older frames).
+
+When `Release` and `Environment` are not set explicitly, error events auto-detect them: `Release` falls back to `CRONITOR_RELEASE` and then `<entry assembly name>@<version>` (from `AssemblyInformationalVersionAttribute` or the assembly version), and `Environment` falls back to `CRONITOR_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `ASPNETCORE_ENVIRONMENT` (with `Production`, `Staging` and `Development` lowercased), and finally `"production"`. Auto-detection applies to error events only; telemetry pings and `JobAsync` pings are unchanged.
+
+#### Scope, user and breadcrumbs
+
+Attach ambient context to events with `ConfigureScope`, `PushScope` (or `WithScope`), and the convenience helpers on `CronitorClient`. Without an active `PushScope`, changes apply to the client's thread-safe root scope; with `PushScope`, the scope is forked into an `AsyncLocal` so changes flow into `await`, `Task.Run` and child threads without leaking into other flows:
+
+```csharp
+cronitor.SetTag("service", "billing");
+
+using (cronitor.PushScope())
+{
+    cronitor.SetUser(new CronitorUser { Id = "42", Email = "ada@example.com" });
+    cronitor.SetContext("order", new { Id = 1001, Total = 49.95 });
+    cronitor.SetExtra("attempt", 2);
+    cronitor.AddBreadcrumb("Validating payment", category: "billing", level: BreadcrumbLevel.Info);
+
+    cronitor.ConfigureScope(scope =>
+    {
+        scope.Transaction = "POST /orders";
+        scope.Request = new CronitorRequest { Url = "https://api.example.com/orders", Method = "POST" };
+    });
+
+    cronitor.CaptureException(ex);
+}
+```
+
+Per-call `CaptureOptions` override values from the scope. `Monitor.CaptureException`, `Monitor.CaptureMessage` and `JobAsync` captures read the active scope as well. Breadcrumbs are stored in a ring buffer capped by `CronitorOptions.MaxBreadcrumbs` (default `100`).
+
+#### BeforeSend, sampling and unhandled exceptions
+
+- **`BeforeSend`**: set `CronitorOptions.BeforeSend` (`Func<CronitorEvent, CronitorEvent?>`) to inspect or edit events (level, message, tags, extra, contexts, user, request, transaction, fingerprint, release, environment, breadcrumbs, and read the original `Exception`) across every capture path, or return `null` to drop the event. If the callback throws, a warning is logged once and the event is sent unchanged.
+- **`SampleRate`**: set `CronitorOptions.SampleRate` (`0.0` to `1.0`, default `1.0`) to sample events before `BeforeSend`. Values outside `0.0..1.0` are ignored with a warning.
+- **Unhandled exceptions**: with an `IngestKey` configured, `CronitorOptions.CaptureUnhandledExceptions` (default `true`) installs `AppDomain.CurrentDomain.UnhandledException` (captured as `fatal` with a synchronous flush of up to 2 seconds) and `TaskScheduler.UnobservedTaskException` (captured as `error`, without calling `SetObserved`). Only one client per process holds the hooks; disposing it lets a later client install them.
+- **In-app frames**: runtime and framework assemblies (`System.Private.CoreLib`, `mscorlib`, `netstandard`, `System`, `System.*`, `Microsoft.*`) are marked `in_app: false`. Use `CronitorOptions.InAppInclude` and `InAppExclude` (namespace or type-name prefixes) to override this.
+- **`SendDefaultPii`**: `CronitorOptions.SendDefaultPii` (default `false`) opts into PII collection for framework integrations.
+
+#### Local variables
+
+.NET cannot capture frame local variables in-process; attach context with `exception.Data["key"] = value` instead. String-keyed entries from each exception in the chain are sanitized and sent in that exception's `mechanism.data`.
 
 Up to 1,000 events wait to be sent; more are dropped. Call `Flush` or `FlushAsync` to wait for queued events, for example before a process or a serverless handler ends. It waits at most the given time (2 seconds by default) and returns `false` if the events were not all sent by then. Disposing the client, and the end of the process, also wait up to 2 seconds.
 
@@ -183,7 +223,7 @@ cronitor.Options.CaptureExceptions = false;
 await cronitor.JobAsync("import-orders", ImportOrdersAsync, new JobOptions { CaptureExceptions = false });
 ```
 
-An exception is sent once: if your code already passed it to `CaptureException`, or an inner job captured it, it is not sent again when it leaves the job. The same exception passed to `CaptureException` twice is sent twice.
+An exception instance is captured at most once per client across manual captures, jobs and global hooks: passing the same exception to `CaptureException` again (or letting an already-captured exception leave a job) drops the duplicate and returns `null`.
 
 Exceptions and messages captured while a job runs are bound to its monitor and run series when you name no other monitor. `cronitor.CurrentJob` returns the running job. The binding is an `AsyncLocal`: it follows `await`, `Task.Run`, `Parallel` and threads started inside the job. It does not reach threads, timers or hosted services that were started before the job, nor work queued with `ExecutionContext.SuppressFlow` or `ThreadPool.UnsafeQueueUserWorkItem`. Pass `Monitor` and `Series` in `CaptureOptions` for captures made there.
 
@@ -461,8 +501,14 @@ var cronitor = new CronitorClient(options);
 - `IngestKey` (`CRONITOR_INGEST_KEY`): ingest key of an Error App, used to capture exceptions and messages. Nothing is captured without it. It is a bare key: a URL or a DSN is not accepted.
 - `IngestUrl` (`CRONITOR_INGEST_URL`): the one host that telemetry pings and error events are sent to (default `https://cronitor.link`). EU accounts set it to `https://eu.cronitor.link`. A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<api key>/<monitor>` and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
 - `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds): time allowed for each request to the ingest host, that is every telemetry ping and every error event (default 5 seconds). A value that is not a positive number is ignored and 5 seconds is used.
-- `Release` (`CRONITOR_RELEASE`): your application's release, sent with each event.
+- `Release` (`CRONITOR_RELEASE`): your application's release, sent with each error event. When unset, error events default to `<entry assembly name>@<version>`.
 - `CaptureExceptions`: whether the job wrapper sends the exception that fails a job (default `true`). `JobOptions.CaptureExceptions` overrides it for one job.
+- `CaptureUnhandledExceptions`: whether to capture `AppDomain.CurrentDomain.UnhandledException` and `TaskScheduler.UnobservedTaskException` when `IngestKey` is set (default `true`).
+- `MaxBreadcrumbs`: maximum breadcrumbs kept per scope (default `100`).
+- `BeforeSend`: callback to modify or drop error events before they are sent.
+- `SampleRate`: fraction of error events to send, from `0.0` to `1.0` (default `1.0`).
+- `InAppInclude` / `InAppExclude`: namespace or type-name prefixes that override assembly-based `in_app` frame classification.
+- `SendDefaultPii`: whether integrations may attach user details, IP addresses, request headers and cookies (default `false`).
 
 Per-monitor overrides are available as well: `cronitor.Monitor("key", apiKey: "...", apiVersion: "...", environment: "...")`.
 

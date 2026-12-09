@@ -69,11 +69,21 @@ internal sealed class IngestTransport : IDisposable
     /// <summary>How long disposal and process exit wait for queued events.</summary>
     public TimeSpan ExitFlushTimeout { get; set; } = DefaultFlushTimeout;
 
+    /// <summary>Returns valid credentials when the transport can accept events, or null otherwise.</summary>
+    public IngestCredentials? CheckCredentials() =>
+        Volatile.Read(ref _disposed) != 0 ? null : Credentials();
+
     /// <summary>Queues one event. Returns false when it was not queued.</summary>
     public bool Submit(Dictionary<string, object?> built, string eventId)
     {
-        var credentials = Credentials();
-        if (credentials is null || Volatile.Read(ref _disposed) != 0)
+        var credentials = CheckCredentials();
+        return credentials is not null && Submit(built, eventId, credentials);
+    }
+
+    /// <summary>Queues one event using already-validated credentials. Returns false when it was not queued.</summary>
+    public bool Submit(Dictionary<string, object?> built, string eventId, IngestCredentials credentials)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return false;
         }

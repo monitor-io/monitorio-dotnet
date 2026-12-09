@@ -209,11 +209,8 @@ public sealed partial class CronitorClient
             return;
         }
 
-        if (!_captured.TryGetValue(exception, out _))
-        {
-            var binding = new CaptureOptions { Series = series };
-            SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
-        }
+        var binding = new CaptureOptions { Series = series };
+        SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
 
         await FlushAsync(IngestTransport.DefaultFlushTimeout).ConfigureAwait(false);
     }

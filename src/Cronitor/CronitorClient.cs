@@ -43,6 +43,8 @@ public sealed partial class CronitorClient : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly IngestTransport _transport;
+    private readonly CronitorScope _rootScope;
+    private readonly GlobalHooks? _globalHooks;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
@@ -74,7 +76,11 @@ public sealed partial class CronitorClient : IDisposable
         _transport = !ownsHttp ? new IngestTransport(Options, Logger, () => http, ownsHttp: false)
             : handler is not null ? new IngestTransport(Options, Logger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
             : new IngestTransport(Options, Logger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
+        _rootScope = new CronitorScope(() => Options.MaxBreadcrumbs);
+        _globalHooks = GlobalHooks.TryInstall(this);
     }
+
+    internal bool OwnsGlobalHooks => _globalHooks is not null;
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
     public CronitorOptions Options { get; }
@@ -263,6 +269,7 @@ public sealed partial class CronitorClient : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _globalHooks?.Dispose();
         _transport.Dispose();
         if (_ownsHttp)
         {

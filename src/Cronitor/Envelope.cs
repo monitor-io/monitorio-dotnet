@@ -17,9 +17,9 @@ internal static class Envelope
 
     /// <summary>
     /// The event as JSON. An event over <see cref="MaxEventBytes"/> loses, until it fits: the
-    /// source context of every frame, then <c>extra</c>, then all but the last
-    /// <see cref="TrimmedFrames"/> frames of each exception. <c>extra._trimmed</c> says what was
-    /// dropped. The event passed in is changed.
+    /// source context of every frame, then <c>extra</c>, then <c>breadcrumbs</c>, then request
+    /// data/cookies/headers, then all but the last <see cref="TrimmedFrames"/> frames of each
+    /// exception. <c>extra._trimmed</c> says what was dropped. The event passed in is changed.
     /// </summary>
     public static byte[] EventBytes(Dictionary<string, object?> built)
     {
@@ -94,6 +94,8 @@ internal static class Envelope
     {
         ("source context dropped", DropSourceContext),
         ("extra dropped", DropExtra),
+        ("breadcrumbs dropped", DropBreadcrumbs),
+        ("request details dropped", DropRequestDetails),
         ($"frames cut to the last {TrimmedFrames} per exception", KeepLastFrames),
     };
 
@@ -150,6 +152,28 @@ internal static class Envelope
 
         built["extra"] = new Dictionary<string, object?>();
         return true;
+    }
+
+    private static bool DropBreadcrumbs(Dictionary<string, object?> built) =>
+        built.Remove("breadcrumbs");
+
+    private static bool DropRequestDetails(Dictionary<string, object?> built)
+    {
+        if (!built.TryGetValue("request", out var request) || request is not Dictionary<string, object?> map)
+        {
+            return false;
+        }
+
+        var dropped = false;
+        dropped |= map.Remove("data");
+        dropped |= map.Remove("cookies");
+        dropped |= map.Remove("headers");
+        if (map.Count == 0)
+        {
+            built.Remove("request");
+        }
+
+        return dropped;
     }
 
     private static bool KeepLastFrames(Dictionary<string, object?> built)

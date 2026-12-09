@@ -28,6 +28,13 @@ public class IngestSettingsTests
         Assert.Equal(TimeSpan.FromSeconds(5), options.IngestTimeout);
         Assert.Null(options.Release);
         Assert.True(options.CaptureExceptions);
+        Assert.True(options.CaptureUnhandledExceptions);
+        Assert.Equal(100, options.MaxBreadcrumbs);
+        Assert.Equal(1.0, options.SampleRate);
+        Assert.False(options.SendDefaultPii);
+        Assert.Null(options.BeforeSend);
+        Assert.Empty(options.InAppInclude);
+        Assert.Empty(options.InAppExclude);
     }
 
     [Fact]

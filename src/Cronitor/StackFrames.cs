@@ -37,7 +37,11 @@ internal static class StackFrames
     /// Frames oldest call first, without this library's own frames and the runtime's rethrow
     /// helpers. A stack over <see cref="MaxFrames"/> keeps both ends.
     /// </summary>
-    public static List<object?> From(StackTrace? trace, Dictionary<string, string[]?> sources)
+    public static List<object?> From(
+        StackTrace? trace,
+        Dictionary<string, string[]?> sources,
+        IList<string>? inAppInclude = null,
+        IList<string>? inAppExclude = null)
     {
         var kept = new List<StackFrame>();
         foreach (var frame in trace?.GetFrames() ?? Array.Empty<StackFrame>())
@@ -57,7 +61,7 @@ internal static class StackFrames
         var frames = new List<object?>(kept.Count);
         foreach (var frame in kept)
         {
-            frames.Add(Describe(frame, frame.GetMethod()!, sources));
+            frames.Add(Describe(frame, frame.GetMethod()!, sources, inAppInclude, inAppExclude));
         }
 
         return frames;
@@ -108,7 +112,12 @@ internal static class StackFrames
         return false;
     }
 
-    private static Dictionary<string, object?> Describe(StackFrame frame, MethodBase method, Dictionary<string, string[]?> sources)
+    private static Dictionary<string, object?> Describe(
+        StackFrame frame,
+        MethodBase method,
+        Dictionary<string, string[]?> sources,
+        IList<string>? inAppInclude,
+        IList<string>? inAppExclude)
     {
         var type = method.DeclaringType;
         var function = method.Name;
@@ -159,7 +168,7 @@ internal static class StackFrames
             AddSourceContext(described, path, line, sources);
         }
 
-        described["in_app"] = type is not null && !IsFramework(type.Namespace);
+        described["in_app"] = IsInApp(type, inAppInclude, inAppExclude);
         return described;
     }
 
@@ -175,11 +184,61 @@ internal static class StackFrames
         return $"{SourceName(generated.Groups["method"].Value)} {{ {inner} }}";
     }
 
-    private static bool IsFramework(string? name) =>
-        name is not null
-        && (name == "System" || name == "Microsoft"
-            || name.StartsWith("System.", StringComparison.Ordinal)
-            || name.StartsWith("Microsoft.", StringComparison.Ordinal));
+    private static bool IsInApp(Type? type, IList<string>? include, IList<string>? exclude)
+    {
+        if (type is null)
+        {
+            return false;
+        }
+
+        var fullName = type.FullName ?? type.Name;
+        if (MatchesAny(fullName, include))
+        {
+            return true;
+        }
+
+        if (MatchesAny(fullName, exclude))
+        {
+            return false;
+        }
+
+        return !IsFrameworkAssembly(type.Assembly.GetName().Name);
+    }
+
+    private static bool MatchesAny(string fullName, IList<string>? prefixes)
+    {
+        if (prefixes is null || prefixes.Count == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (var prefix in prefixes)
+            {
+                if (!string.IsNullOrEmpty(prefix) && fullName.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore unreadable prefix lists.
+        }
+
+        return false;
+    }
+
+    private static bool IsFrameworkAssembly(string? name) =>
+        !string.IsNullOrEmpty(name)
+        && (name!.Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("netstandard", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("System", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Microsoft", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase));
 
     private static void AddSourceContext(Dictionary<string, object?> frame, string? path, int line, Dictionary<string, string[]?> sources)
     {
