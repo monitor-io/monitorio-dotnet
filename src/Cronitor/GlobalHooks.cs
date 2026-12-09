@@ -1,11 +1,14 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 
 namespace Cronitor;
 
 /// <summary>
 /// Process-wide handlers for <see cref="AppDomain.UnhandledException"/> and
-/// <see cref="TaskScheduler.UnobservedTaskException"/>. At most one client holds them at a time.
+/// <see cref="TaskScheduler.UnobservedTaskException"/>, and one for
+/// <see cref="AppDomain.FirstChanceException"/> that records the pushed scope an exception was
+/// thrown in. At most one client holds them at a time.
 /// </summary>
 internal sealed class GlobalHooks : IDisposable
 {
@@ -17,6 +20,9 @@ internal sealed class GlobalHooks : IDisposable
 
     private static readonly object RegistryLock = new();
     private static GlobalHooks? Active;
+
+    [ThreadStatic]
+    private static bool InFirstChance;
 
     private readonly CronitorClient _client;
     private bool _disposed;
@@ -40,6 +46,7 @@ internal sealed class GlobalHooks : IDisposable
             var hooks = new GlobalHooks(client);
             AppDomain.CurrentDomain.UnhandledException += hooks.OnUnhandledException;
             TaskScheduler.UnobservedTaskException += hooks.OnUnobservedTaskException;
+            AppDomain.CurrentDomain.FirstChanceException += hooks.OnFirstChanceException;
             Active = hooks;
             return hooks;
         }
@@ -59,8 +66,41 @@ internal sealed class GlobalHooks : IDisposable
             {
                 AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
                 TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
+                AppDomain.CurrentDomain.FirstChanceException -= OnFirstChanceException;
                 Active = null;
             }
+        }
+    }
+
+    /// <summary>
+    /// Runs on the throwing thread for every exception thrown in the process, handled or not,
+    /// before any handler is searched: the only moment at which the scope pushed around an
+    /// <c>await</c> is still active for an exception that later crashes the process. It only
+    /// records that scope. It must never throw, and an exception thrown inside it would raise
+    /// the event again, hence the guard.
+    /// </summary>
+    internal void OnFirstChanceException(object? sender, FirstChanceExceptionEventArgs e)
+    {
+        if (InFirstChance)
+        {
+            return;
+        }
+
+        InFirstChance = true;
+        try
+        {
+            if (_client.Options.CaptureUnhandledExceptions)
+            {
+                _client.RememberScopeAtThrow(e.Exception);
+            }
+        }
+        catch (Exception)
+        {
+            // Never throw from a process-wide exception hook.
+        }
+        finally
+        {
+            InFirstChance = false;
         }
     }
 
@@ -76,7 +116,10 @@ internal sealed class GlobalHooks : IDisposable
             var options = new CaptureOptions { Level = CaptureLevel.Fatal };
             if (e.ExceptionObject is Exception exception)
             {
-                _client.SendException(exception, options, monitor: null, environment: null, UnhandledExceptionMechanism, handled: false);
+                using (_client.EnterScopeAtThrow(exception))
+                {
+                    _client.SendException(exception, options, monitor: null, environment: null, UnhandledExceptionMechanism, handled: false);
+                }
             }
             else if (e.ExceptionObject is not null)
             {
@@ -129,12 +172,17 @@ internal sealed class GlobalHooks : IDisposable
         }
     }
 
-    private void SendUnobserved(Exception exception) =>
-        _client.SendException(
-            exception,
-            new CaptureOptions { Level = CaptureLevel.Error },
-            monitor: null,
-            environment: null,
-            UnobservedTaskExceptionMechanism,
-            handled: false);
+    private void SendUnobserved(Exception exception)
+    {
+        using (_client.EnterScopeAtThrow(exception))
+        {
+            _client.SendException(
+                exception,
+                new CaptureOptions { Level = CaptureLevel.Error },
+                monitor: null,
+                environment: null,
+                UnobservedTaskExceptionMechanism,
+                handled: false);
+        }
+    }
 }

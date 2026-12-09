@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
@@ -263,6 +264,81 @@ public class ErrorCaptureCoreTests
         // The primary exception has the frames of the throw, not of the finalizer thread.
         var frames = envelopes[0].Exceptions[1].GetProperty("stacktrace").GetProperty("frames");
         Assert.Contains("Thrown", frames[frames.GetArrayLength() - 1].GetProperty("function").GetString());
+    }
+
+    [Fact]
+    public async Task Captures_of_an_exception_nothing_handled_use_the_scope_it_was_thrown_in()
+    {
+        using var harness = new CaptureHarness();
+        harness.Client.Options.CaptureUnhandledExceptions = true;
+        var hooks = new GlobalHooks(harness.Client);
+
+        // Throws inside a pushed scope and tells the hooks, as the runtime does at every throw.
+        Exception ThrowIn(string scope, Exception exception)
+        {
+            using (harness.Client.PushScope())
+            {
+                harness.Client.SetTag("thrown_in", scope);
+                try
+                {
+                    throw exception;
+                }
+                catch (Exception caught)
+                {
+                    hooks.OnFirstChanceException(this, new FirstChanceExceptionEventArgs(caught));
+                    return caught;
+                }
+            }
+        }
+
+        hooks.OnUnobservedTaskException(this, new UnobservedTaskExceptionEventArgs(new AggregateException(ThrowIn("task", new TimeoutException("task")))));
+
+        // A wrapper thrown outside every scope uses the scope of what it wraps.
+        var wrapper = new InvalidOperationException("wrapper", ThrowIn("inner", new FormatException("inner")));
+        hooks.OnUnhandledException(this, new UnhandledExceptionEventArgs(wrapper, isTerminating: true));
+
+        // A rethrow further out does not replace the scope of the first throw.
+        var rethrown = ThrowIn("first", new ArgumentException("rethrown"));
+        using (harness.Client.PushScope())
+        {
+            harness.Client.SetTag("thrown_in", "outer");
+            hooks.OnFirstChanceException(this, new FirstChanceExceptionEventArgs(rethrown));
+        }
+
+        hooks.OnUnhandledException(this, new UnhandledExceptionEventArgs(rethrown, isTerminating: true));
+
+        var failure = ThrowIn("job", new InvalidOperationException("job failed"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Client.JobAsync("j1", () => Task.FromException(failure)));
+
+        // A capture the application makes itself keeps the scope that is active where it is made.
+        harness.Client.CaptureException(ThrowIn("manual", new InvalidOperationException("manual")));
+        harness.Client.ConfigureScope(scope => Assert.False(scope.Tags.ContainsKey("thrown_in")));
+
+        var sent = harness.Envelopes()
+            .Select(e => $"{e.Exceptions[e.Exceptions.GetArrayLength() - 1].GetProperty("value").GetString()}={e.Tag("thrown_in")}")
+            .ToList();
+        Assert.Equal(new[] { "task=task", "wrapper=inner", "rethrown=first", "job failed=job", "manual=" }, sent);
+    }
+
+    [Fact]
+    public void The_first_chance_handler_never_throws_and_records_nothing_when_capture_is_off()
+    {
+        using var harness = new CaptureHarness();
+        var hooks = new GlobalHooks(harness.Client);
+        var thrown = new InvalidOperationException("boom");
+
+        using (harness.Client.PushScope())
+        {
+            hooks.OnFirstChanceException(this, new FirstChanceExceptionEventArgs(thrown));
+            Assert.Null(harness.Client.EnterScopeAtThrow(thrown));
+
+            harness.Client.Options.CaptureUnhandledExceptions = true;
+            hooks.OnFirstChanceException(this, new FirstChanceExceptionEventArgs(null!));
+            hooks.OnFirstChanceException(this, new FirstChanceExceptionEventArgs(thrown));
+        }
+
+        using var entered = harness.Client.EnterScopeAtThrow(thrown);
+        Assert.NotNull(entered);
     }
 
     [Fact]
@@ -967,6 +1043,68 @@ public class AutoDetectTests
 [Collection("env")]
 public class GlobalHookOwnershipTests
 {
+    [Fact]
+    public async Task A_crash_reported_after_await_left_a_pushed_scope_keeps_that_scope()
+    {
+        using var harness = new CaptureHarness(o => o.CaptureUnhandledExceptions = true);
+        Assert.True(harness.Client.OwnsGlobalHooks);
+        harness.Client.SetTag("root", "yes");
+
+        async Task HandleOrderAsync()
+        {
+            using (harness.Client.PushScope())
+            {
+                harness.Client.SetTag("order", "1001");
+                harness.Client.AddBreadcrumb("loading order");
+                await Task.Yield();
+                throw new InvalidOperationException("order failed");
+            }
+        }
+
+        // As in `async Task Main`: the exception leaves the method, and with it the pushed scope,
+        // before the unhandled-exception hook sees it.
+        var crash = await Assert.ThrowsAsync<InvalidOperationException>(HandleOrderAsync);
+        harness.Client.ConfigureScope(scope => Assert.False(scope.Tags.ContainsKey("order")));
+
+        new GlobalHooks(harness.Client).OnUnhandledException(this, new UnhandledExceptionEventArgs(crash, isTerminating: true));
+
+        var sent = harness.Event();
+        Assert.Equal("fatal", sent.GetProperty("level").GetString());
+        Assert.Equal("yes", sent.GetProperty("tags").GetProperty("root").GetString());
+        Assert.Equal("1001", sent.GetProperty("tags").GetProperty("order").GetString());
+        Assert.Equal("loading order", Assert.Single(sent.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void Disposing_the_hook_owner_stops_recording_scopes()
+    {
+        var harness = new CaptureHarness(o => o.CaptureUnhandledExceptions = true);
+        Assert.True(harness.Client.OwnsGlobalHooks);
+
+        Exception ThrowInScope()
+        {
+            using (harness.Client.PushScope())
+            {
+                try
+                {
+                    throw new InvalidOperationException("boom");
+                }
+                catch (Exception caught)
+                {
+                    return caught;
+                }
+            }
+        }
+
+        using (var entered = harness.Client.EnterScopeAtThrow(ThrowInScope()))
+        {
+            Assert.NotNull(entered);
+        }
+
+        harness.Dispose();
+        Assert.Null(harness.Client.EnterScopeAtThrow(ThrowInScope()));
+    }
+
     [Fact]
     public void Only_the_first_configured_client_installs_global_hooks_and_releases_them_on_dispose()
     {

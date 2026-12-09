@@ -15,6 +15,9 @@ All notable changes to this project are documented in this file.
   An unobserved task exception is sent as the exception the task threw, one event for each when
   the runtime's `AggregateException` holds several (at most 10), so its title and culprit are
   those of the real error.
+  Events from the hooks and from a failed `JobAsync` / `Job` carry the scope that was active
+  where the exception was thrown, also after `await` has left that `PushScope`; the client that
+  holds the hooks records it in an `AppDomain.FirstChanceException` handler.
 - `CronitorOptions.BeforeSend` (`CronitorEvent`) to inspect, modify or drop events before delivery.
 - `CronitorOptions.SampleRate` (`0.0`–`1.0`) applied per event before `BeforeSend`.
 - `CronitorOptions.MaxBreadcrumbs`, `InAppInclude`, `InAppExclude` and `SendDefaultPii`.

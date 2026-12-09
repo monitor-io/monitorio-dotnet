@@ -95,7 +95,10 @@ public sealed class CronitorOptions
     /// <summary>
     /// Whether to install process-wide handlers for <see cref="AppDomain.UnhandledException"/>
     /// and <see cref="System.Threading.Tasks.TaskScheduler.UnobservedTaskException"/> when an
-    /// <see cref="IngestKey"/> is configured. Defaults to <c>true</c>.
+    /// <see cref="IngestKey"/> is configured. Defaults to <c>true</c>. The client that holds
+    /// them also handles <see cref="AppDomain.FirstChanceException"/>, only to remember the
+    /// pushed scope an exception was thrown in, so that an event for a crash reported after
+    /// <c>await</c> left that scope still carries it.
     /// </summary>
     public bool CaptureUnhandledExceptions { get; set; } = true;
 

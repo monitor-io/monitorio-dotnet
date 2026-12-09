@@ -210,7 +210,10 @@ public sealed partial class CronitorClient
         }
 
         var binding = new CaptureOptions { Series = series };
-        SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
+        using (EnterScopeAtThrow(exception))
+        {
+            SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
+        }
 
         await FlushAsync(IngestTransport.DefaultFlushTimeout).ConfigureAwait(false);
     }
