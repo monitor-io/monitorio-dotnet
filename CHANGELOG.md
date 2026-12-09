@@ -30,6 +30,11 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Every error event now has an `environment`. Without `CronitorOptions.Environment` and
+  `CRONITOR_ENVIRONMENT`, 2.0.0 sent none; this version sends `DOTNET_ENVIRONMENT` or
+  `ASPNETCORE_ENVIRONMENT` when one is set and `production` otherwise. Events of an application
+  that sets none of these move from "no environment" to `production`, which changes how they
+  are filtered and counted per environment. Set `Environment` to choose another name.
 - An error event over 200 KB of JSON is trimmed until it fits (it was 900 KB). The server answers
   200 for a larger event but does not keep it: the event has to fit one 240 KiB queue message
   after gzip and base64, and at most 256 KiB of it are stored.
