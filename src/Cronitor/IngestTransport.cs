@@ -281,6 +281,7 @@ internal sealed class IngestTransport : IDisposable
 
     private async Task RunAsync()
     {
+        CronitorLoggingSuppression.EnterSendFlow();
         while (!_shutdown.IsCancellationRequested)
         {
             try

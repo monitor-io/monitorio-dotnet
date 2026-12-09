@@ -444,6 +444,77 @@ public class LoggingTests
         Assert.Equal(3, extra.GetProperty("scope").GetProperty("Attempt").GetInt32());
     }
 
+    [Fact]
+    public async Task AnHttpClientThatLogsItsFailuresDoesNotFeedFailedSendsBackIntoCronitor()
+    {
+        // A port nothing listens on: every send is refused at once.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+
+        ILoggerFactory? factory = null;
+        var handler = new ErrorLoggingHandler(() => factory) { InnerHandler = new SocketsHttpHandler() };
+        using var http = new HttpClient(handler);
+        using var client = new CronitorClient(http, new CronitorOptions
+        {
+            ApiKey = CaptureHarness.ApiKey,
+            IngestKey = CaptureHarness.IngestKey,
+            IngestUrl = $"http://127.0.0.1:{port}",
+            CaptureUnhandledExceptions = false,
+        });
+        using var logging = factory = LoggerFactory.Create(b => b.AddCronitor(client));
+
+        Assert.NotNull(client.CaptureException(new InvalidOperationException("the only real error")));
+
+        // Each flush would let one more generation of "send failed" events through.
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        // One event: the first attempt and the one retry of a refused connection.
+        Assert.InRange(handler.Posts, 1, 2);
+        Assert.Equal(handler.Posts, handler.Logged);
+        client.ConfigureScope(scope => Assert.Empty(scope.Breadcrumbs));
+
+        // The same handler logging outside a Cronitor send is still captured.
+        handler.Log("payment gateway unreachable");
+        Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.InRange(handler.Posts, 2, 4);
+    }
+
+    private sealed class ErrorLoggingHandler : DelegatingHandler
+    {
+        private readonly Func<ILoggerFactory?> _factory;
+        private int _posts;
+        private int _logged;
+
+        public ErrorLoggingHandler(Func<ILoggerFactory?> factory) => _factory = factory;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        public int Logged => Volatile.Read(ref _logged);
+
+        public void Log(string message) =>
+            _factory()?.CreateLogger("MyApp.Http").LogError(new HttpRequestException(message), "HTTP request failed: {Reason}", message);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _posts);
+            try
+            {
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex)
+            {
+                Interlocked.Increment(ref _logged);
+                _factory()?.CreateLogger("MyApp.Http").LogError(ex, "HTTP request to {Host} failed", request.RequestUri?.Host);
+                throw;
+            }
+        }
+    }
+
     private sealed class Account
     {
         private readonly string _name;

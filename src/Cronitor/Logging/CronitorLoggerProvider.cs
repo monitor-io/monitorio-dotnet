@@ -535,15 +535,26 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 }
 
 /// <summary>
-/// Thread-local suppression counter preventing SDK log output and re-entrant captures from
-/// triggering nested <see cref="CronitorLoggerProvider"/> captures or breadcrumbs.
+/// Keeps SDK log output, re-entrant captures and anything logged while an error event is being
+/// sent from triggering <see cref="CronitorLoggerProvider"/> captures or breadcrumbs.
 /// </summary>
 internal static class CronitorLoggingSuppression
 {
+    // Set for the transport worker's whole flow. It follows the send through await and into the
+    // HttpClient's handlers, where a thread-local counter would be lost at the first await.
+    private static readonly AsyncLocal<bool> SendingEvents = new();
+
     [ThreadStatic]
     private static int _depth;
 
-    public static bool IsSuppressed => _depth > 0;
+    public static bool IsSuppressed => _depth > 0 || SendingEvents.Value;
+
+    /// <summary>
+    /// Marks the current async flow as the one that sends error events. A handler of the
+    /// application's HttpClient that logs a failed send would otherwise turn every failure into
+    /// a new event, and every new event into another failed send.
+    /// </summary>
+    public static void EnterSendFlow() => SendingEvents.Value = true;
 
     public static void Enter() => _depth++;
 
