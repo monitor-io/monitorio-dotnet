@@ -68,12 +68,12 @@ public sealed partial class CronitorClient
             var monitors = await PutYamlAsync(config, rollback, cancellationToken).ConfigureAwait(false);
             var total = Count(monitors, "jobs") + Count(monitors, "checks") + Count(monitors, "heartbeats")
                 + Count(monitors, "errors");
-            Logger.LogInformation("{Count} monitor{Plural} {Outcome}", total, total != 1 ? "s" : string.Empty, rollback ? "validated." : "synced.");
+            SdkLogger.LogInformation("{Count} monitor{Plural} {Outcome}", total, total != 1 ? "s" : string.Empty, rollback ? "validated." : "synced.");
             return true;
         }
         catch (CronitorException ex)
         {
-            Logger.LogError(ex, "{Message}", ex.Message);
+            SdkLogger.LogError(ex, "{Message}", ex.Message);
             return false;
         }
     }

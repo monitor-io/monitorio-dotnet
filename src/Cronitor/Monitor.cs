@@ -64,7 +64,7 @@ public sealed class Monitor
         var apiKey = ApiKey;
         if (string.IsNullOrEmpty(apiKey))
         {
-            _client.Logger.LogError("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
+            _client.SdkLogger.LogError("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
             return false;
         }
 
@@ -76,7 +76,7 @@ public sealed class Monitor
             using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                _client.Logger.LogError("Ping for monitor '{Key}' failed with HTTP {Status}.", Key, (int)response.StatusCode);
+                _client.SdkLogger.LogError("Ping for monitor '{Key}' failed with HTTP {Status}.", Key, (int)response.StatusCode);
             }
 
             return response.IsSuccessStatusCode;
@@ -84,7 +84,7 @@ public sealed class Monitor
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // The exception is left out of the log entry: its text can hold the ping URL, and so the API key.
-            _client.Logger.LogError("Ping for monitor '{Key}' could not be delivered: {Error}.", Key, ex.GetType().Name);
+            _client.SdkLogger.LogError("Ping for monitor '{Key}' could not be delivered: {Error}.", Key, ex.GetType().Name);
             return false;
         }
     }
@@ -123,7 +123,7 @@ public sealed class Monitor
         var apiKey = ApiKey;
         if (string.IsNullOrEmpty(apiKey))
         {
-            _client.Logger.LogError("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
+            _client.SdkLogger.LogError("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
             return false;
         }
 

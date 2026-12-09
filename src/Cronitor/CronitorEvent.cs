@@ -25,7 +25,9 @@ public sealed class CronitorEvent
         string? environment,
         List<CronitorBreadcrumb> breadcrumbs,
         Exception? exception,
-        List<object?>? exceptionValues)
+        List<object?>? exceptionValues,
+        string? logger = null,
+        CronitorLogEntry? logEntry = null)
     {
         EventId = eventId;
         Timestamp = timestamp;
@@ -43,6 +45,8 @@ public sealed class CronitorEvent
         Breadcrumbs = breadcrumbs;
         Exception = exception;
         ExceptionValues = exceptionValues;
+        Logger = logger;
+        LogEntry = logEntry;
     }
 
     /// <summary>Unique identifier of the event (32 lowercase hex characters).</summary>
@@ -87,10 +91,15 @@ public sealed class CronitorEvent
     /// <summary>Breadcrumbs recorded before the event, oldest first.</summary>
     public IList<CronitorBreadcrumb> Breadcrumbs { get; set; }
 
+    /// <summary>Logger category name when the event originated from a logger, or <c>null</c>.</summary>
+    public string? Logger { get; set; }
+
     /// <summary>Original exception that was captured, or <c>null</c> for a message event.</summary>
     public Exception? Exception { get; }
 
     internal List<object?>? ExceptionValues { get; }
+
+    internal CronitorLogEntry? LogEntry { get; }
 
     internal CronitorEvent Clone()
     {
@@ -116,6 +125,27 @@ public sealed class CronitorEvent
             Environment,
             Breadcrumbs is null ? new List<CronitorBreadcrumb>() : Breadcrumbs.Select(b => b.Clone()).ToList(),
             Exception,
-            ExceptionValues);
+            ExceptionValues,
+            Logger,
+            LogEntry?.Clone());
     }
+}
+
+internal sealed class CronitorLogEntry
+{
+    public CronitorLogEntry(string? template, string? formatted, List<object?>? parameters)
+    {
+        Template = template;
+        Formatted = formatted;
+        Params = parameters;
+    }
+
+    public string? Template { get; }
+
+    public string? Formatted { get; }
+
+    public List<object?>? Params { get; }
+
+    public CronitorLogEntry Clone() =>
+        new(Template, Formatted, Params is null ? null : new List<object?>(Params));
 }
