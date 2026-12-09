@@ -45,6 +45,7 @@ public sealed partial class CronitorClient : IDisposable
     private readonly IngestTransport _transport;
     private readonly CronitorScope _rootScope;
     private readonly GlobalHooks? _globalHooks;
+    private string? _hostEnvironment;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
@@ -83,7 +84,21 @@ public sealed partial class CronitorClient : IDisposable
 
     internal bool OwnsGlobalHooks => _globalHooks is not null;
 
-    internal string? HostEnvironment { get; set; }
+    internal string? HostEnvironment
+    {
+        get => Volatile.Read(ref _hostEnvironment);
+        set => Volatile.Write(ref _hostEnvironment, value);
+    }
+
+    internal void TrySetHostEnvironment(string? environmentName)
+    {
+        if (!string.IsNullOrEmpty(environmentName))
+        {
+            Interlocked.CompareExchange(ref _hostEnvironment, environmentName, null);
+        }
+    }
+
+    internal void SkipExitFlush() => _transport.SkipExitFlush();
 
     internal ILogger SdkLogger { get; }
 

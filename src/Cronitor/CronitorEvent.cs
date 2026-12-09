@@ -94,12 +94,13 @@ public sealed class CronitorEvent
     /// <summary>Logger category name when the event originated from a logger, or <c>null</c>.</summary>
     public string? Logger { get; set; }
 
+    /// <summary>Structured log entry when the event originated from a logger, or <c>null</c>.</summary>
+    public CronitorLogEntry? LogEntry { get; set; }
+
     /// <summary>Original exception that was captured, or <c>null</c> for a message event.</summary>
     public Exception? Exception { get; }
 
     internal List<object?>? ExceptionValues { get; }
-
-    internal CronitorLogEntry? LogEntry { get; }
 
     internal CronitorEvent Clone()
     {
@@ -131,21 +132,26 @@ public sealed class CronitorEvent
     }
 }
 
-internal sealed class CronitorLogEntry
+/// <summary>Structured log entry attached to an event captured from a logger.</summary>
+public sealed class CronitorLogEntry
 {
-    public CronitorLogEntry(string? template, string? formatted, List<object?>? parameters)
+    /// <summary>Creates a log entry.</summary>
+    public CronitorLogEntry(string? message = null, string? formatted = null, IList<object?>? parameters = null)
     {
-        Template = template;
+        Message = message;
         Formatted = formatted;
         Params = parameters;
     }
 
-    public string? Template { get; }
+    /// <summary>Unformatted message template, when present.</summary>
+    public string? Message { get; set; }
 
-    public string? Formatted { get; }
+    /// <summary>Formatted log message, when present.</summary>
+    public string? Formatted { get; set; }
 
-    public List<object?>? Params { get; }
+    /// <summary>Template parameter values, when present.</summary>
+    public IList<object?>? Params { get; set; }
 
-    public CronitorLogEntry Clone() =>
-        new(Template, Formatted, Params is null ? null : new List<object?>(Params));
+    internal CronitorLogEntry Clone() =>
+        new(Message, Formatted, Params is null ? null : ExtraSanitizer.CloneList(Params));
 }

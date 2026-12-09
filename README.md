@@ -163,7 +163,7 @@ monitor.CaptureException(ex);
 monitor.CaptureMessage("Import finished with warnings", new CaptureOptions { Level = CaptureLevel.Warning });
 ```
 
-`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set, when the same exception instance or an exception it contains was already captured, when sampled out, or when dropped by `BeforeSend`). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, `runtime`, `os` and `app` contexts, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event is trimmed to stay under 1 MB (dropping frame source context, `extra`, breadcrumbs, request details, exception data, contexts, and finally older frames).
+`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set, when the same exception instance or an exception it contains was already captured, when sampled out, or when dropped by `BeforeSend`). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, `runtime`, `os` and `app` contexts, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event is trimmed to stay under 1 MB (dropping frame source context, `extra`, breadcrumbs, request details, exception data, `logentry` parameters, contexts, and finally older frames).
 
 When `Release` and `Environment` are not set explicitly, error events auto-detect them: `Release` falls back to `CRONITOR_RELEASE` and then `<entry assembly name>@<version>` (from `AssemblyInformationalVersionAttribute` or the assembly version), and `Environment` falls back to `CRONITOR_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `ASPNETCORE_ENVIRONMENT` (with `Production`, `Staging` and `Development` lowercased), and finally `"production"`. Auto-detection applies to error events only; telemetry pings and `JobAsync` pings are unchanged.
 
@@ -195,7 +195,7 @@ Per-call `CaptureOptions` override values from the scope. `Monitor.CaptureExcept
 
 #### BeforeSend, sampling and unhandled exceptions
 
-- **`BeforeSend`**: set `CronitorOptions.BeforeSend` (`Func<CronitorEvent, CronitorEvent?>`) to inspect or edit events (level, message, tags, extra, contexts, user, request, transaction, fingerprint, release, environment, breadcrumbs, and read the original `Exception`) across every capture path, or return `null` to drop the event. If the callback throws, a warning is logged once and the event is sent unchanged.
+- **`BeforeSend`**: set `CronitorOptions.BeforeSend` (`Func<CronitorEvent, CronitorEvent?>`) to inspect or edit events (level, message, logger, `LogEntry`, tags, extra, contexts, user, request, transaction, fingerprint, release, environment, breadcrumbs, and read the original `Exception`) across every capture path, or return `null` to drop the event. If the callback throws, a warning is logged once and the event is sent unchanged.
 - **`SampleRate`**: set `CronitorOptions.SampleRate` (`0.0` to `1.0`, default `1.0`) to sample events before `BeforeSend`. Values outside `0.0..1.0` are ignored with a warning.
 - **Unhandled exceptions**: when the client is constructed with an `IngestKey` and `CronitorOptions.CaptureUnhandledExceptions` (default `true`), it installs `AppDomain.CurrentDomain.UnhandledException` (captured as `fatal` with a synchronous flush of up to 2 seconds) and `TaskScheduler.UnobservedTaskException` (captured as `error`, without calling `SetObserved`). Whether the hooks are installed is decided when the client is constructed from `IngestKey` and `CaptureUnhandledExceptions`. Only one client per process holds the hooks; disposing it lets a later client install them. Keep that client alive until the process ends: a client declared with `using` in an `async Main` is disposed while the exception unwinds, before the hook runs.
 - **In-app frames**: runtime and framework assemblies (`System.Private.CoreLib`, `mscorlib`, `netstandard`, `System`, `System.*`, `Microsoft.*`) are marked `in_app: false`. Use `CronitorOptions.InAppInclude` and `InAppExclude` (namespace or type-name prefixes) to override this.
@@ -310,9 +310,9 @@ var host = Host.CreateDefaultBuilder(args)
     .Build();
 ```
 
-You can also register services directly on an `IServiceCollection` with `services.AddCronitor(options => ...)` or `services.AddCronitor(existingClient)`. Calling `AddCronitor` more than once is idempotent and registers a single `CronitorClient`, logger provider, and flush hosted service.
+You can also register services directly on an `IServiceCollection` with `services.AddCronitor(options => ...)` or `services.AddCronitor(existingClient)`. Calling `AddCronitor` more than once registers a single `CronitorClient`, logger provider, and flush hosted service; passing an explicit `CronitorClient` replaces any earlier client registration, and the host never disposes an app-supplied client.
 
-When `CronitorOptions.Environment` is not set explicitly, error events use `IHostEnvironment.EnvironmentName` (with `Production`, `Staging`, and `Development` lowercased, and custom names kept as-is) ahead of `DOTNET_ENVIRONMENT` / `ASPNETCORE_ENVIRONMENT`. This does not set `CronitorOptions.Environment` and does not affect telemetry pings.
+When `CronitorOptions.Environment` is not set explicitly, error events use `IHostEnvironment.EnvironmentName` (with `Production`, `Staging`, and `Development` lowercased, and custom names kept as-is) ahead of `DOTNET_ENVIRONMENT` / `ASPNETCORE_ENVIRONMENT`. For an app-supplied client (`services.AddCronitor(existingClient)`), this applies from host start. This does not set `CronitorOptions.Environment` and does not affect telemetry pings.
 
 ### Configuration via `appsettings.json`
 
@@ -341,11 +341,12 @@ For a DI-built client, options are applied in order: `CRONITOR_*` environment va
 `CronitorLoggerProvider` turns `ILogger` calls into breadcrumbs and error events:
 
 - Entries at or above `MinimumEventLevel` (default `LogLevel.Error`) with an exception are captured as exception events (mechanism `ILogger`, `handled: true`); entries without an exception are captured as message events when `CaptureMessagesWithoutException` is `true` (default).
-- Events carry `logger` (category name) and `logentry` with the message template (`{OriginalFormat}`), formatted text, and template parameters so events group by template. Structured values and key-value `BeginScope` entries are attached under `extra`, and non-zero `EventId` values are attached as `event_id` / `event_name` tags.
+- Events carry `logger` (category name) and `logentry` (`CronitorEvent.LogEntry`) with the message template (`{OriginalFormat}`), formatted text, and template parameters so events group by template; `BeforeSend` can inspect, edit, or clear `LogEntry`. Structured values and key-value `BeginScope` entries are attached under `extra`, and non-zero `EventId` values are attached as `event_id` / `event_name` tags.
 - Entries at or above `MinimumBreadcrumbLevel` (default `LogLevel.Information`) are added as breadcrumbs on the active scope.
-- SDK categories starting with `Cronitor` and re-entrant log calls during capture are ignored.
+- `CronitorLoggerProvider` carries `[ProviderAlias("Cronitor")]` and registers a default `LogLevel.Trace` filter so `MinimumEventLevel` and `MinimumBreadcrumbLevel` decide rather than a host-wide `Logging:LogLevel:Default`. Override per provider or category with the `Logging:Cronitor:LogLevel` configuration section or `AddFilter<CronitorLoggerProvider>(...)`.
+- SDK categories (`Cronitor` and `Cronitor.*`) and re-entrant log calls during capture are ignored.
 
-Use `AddCronitor` on `ILoggingBuilder` with an existing client or with the singleton client registered in DI:
+Use `AddCronitor` on `ILoggingBuilder` with an existing client or with the singleton client in DI (registering the default client and flush hosted service when needed; passing a client replaces any earlier client and provider registration):
 
 ```csharp
 using Cronitor;

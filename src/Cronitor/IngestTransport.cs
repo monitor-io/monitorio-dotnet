@@ -39,6 +39,7 @@ internal sealed class IngestTransport : IDisposable
     private long _dropped;
     private long _rateLimitedUntil;
     private int _disposed;
+    private int _skipExitFlush;
     private int _reportedMissingKey;
     private int _reportedInvalidKey;
     private bool _reportedRateLimit;
@@ -68,6 +69,9 @@ internal sealed class IngestTransport : IDisposable
 
     /// <summary>How long disposal and process exit wait for queued events.</summary>
     public TimeSpan ExitFlushTimeout { get; set; } = DefaultFlushTimeout;
+
+    /// <summary>Skips the synchronous exit flush on disposal.</summary>
+    public void SkipExitFlush() => Volatile.Write(ref _skipExitFlush, 1);
 
     /// <summary>Returns valid credentials when the transport can accept events, or null otherwise.</summary>
     public IngestCredentials? CheckCredentials() =>
@@ -136,13 +140,16 @@ internal sealed class IngestTransport : IDisposable
             return;
         }
 
-        try
+        if (Volatile.Read(ref _skipExitFlush) == 0)
         {
-            Flush(ExitFlushTimeout);
-        }
-        catch (Exception)
-        {
-            // Disposal goes on without the queued events.
+            try
+            {
+                Flush(ExitFlushTimeout);
+            }
+            catch (Exception)
+            {
+                // Disposal goes on without the queued events.
+            }
         }
 
         lock (_startLock)

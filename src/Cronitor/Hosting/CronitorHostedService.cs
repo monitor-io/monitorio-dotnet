@@ -8,10 +8,20 @@ internal sealed class CronitorHostedService : IHostedService
 {
     private readonly CronitorClient _client;
 
-    public CronitorHostedService(CronitorClient client) => _client = client;
+    public CronitorHostedService(CronitorClient client, IHostEnvironment? hostEnvironment = null)
+    {
+        _client = client;
+        _client.TrySetHostEnvironment(hostEnvironment?.EnvironmentName);
+    }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StopAsync(CancellationToken cancellationToken) =>
-        _client.FlushAsync(IngestTransport.DefaultFlushTimeout, cancellationToken);
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        var flushed = await _client.FlushAsync(IngestTransport.DefaultFlushTimeout, cancellationToken).ConfigureAwait(false);
+        if (!flushed)
+        {
+            _client.SkipExitFlush();
+        }
+    }
 }

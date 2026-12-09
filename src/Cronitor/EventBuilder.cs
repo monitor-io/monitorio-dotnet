@@ -204,7 +204,7 @@ internal static class EventBuilder
 
         if (ev.LogEntry is not null)
         {
-            var logEntry = SerializeLogEntry(ev.LogEntry, ev.Message);
+            var logEntry = SerializeLogEntry(ev.LogEntry);
             if (logEntry is not null)
             {
                 built["logentry"] = logEntry;
@@ -330,47 +330,37 @@ internal static class EventBuilder
         return fromDotNet is not null ? NormalizeDotNetEnvironment(fromDotNet) : "production";
     }
 
-    private static Dictionary<string, object?>? SerializeLogEntry(CronitorLogEntry logEntry, string? eventMessage)
+    private static Dictionary<string, object?>? SerializeLogEntry(CronitorLogEntry logEntry)
     {
         var result = new Dictionary<string, object?>();
-        if (!string.IsNullOrEmpty(logEntry.Template))
+        if (!string.IsNullOrEmpty(logEntry.Message))
         {
-            if (eventMessage is null && logEntry.Formatted is not null)
+            result["message"] = Cut(logEntry.Message!, MaxMessageLength);
+            if (!string.IsNullOrEmpty(logEntry.Formatted))
             {
-                return null;
+                result["formatted"] = Cut(logEntry.Formatted!, MaxMessageLength);
             }
-
-            result["message"] = Cut(logEntry.Template!, MaxMessageLength);
-            var formatted = eventMessage ?? logEntry.Formatted;
-            if (!string.IsNullOrEmpty(formatted))
-            {
-                result["formatted"] = Cut(formatted!, MaxMessageLength);
-            }
-
-            if (logEntry.Params is { Count: > 0 })
-            {
-                var count = Math.Min(logEntry.Params.Count, MaxLogEntryParams);
-                var values = new List<object?>(count);
-                for (var i = 0; i < count; i++)
-                {
-                    values.Add(ExtraSanitizer.SanitizeValue(logEntry.Params[i]));
-                }
-
-                result["params"] = values;
-            }
-
-            return result;
         }
-
-        var text = eventMessage;
-        if (string.IsNullOrEmpty(text))
+        else if (!string.IsNullOrEmpty(logEntry.Formatted))
+        {
+            var cut = Cut(logEntry.Formatted!, MaxMessageLength);
+            result["message"] = cut;
+            result["formatted"] = cut;
+        }
+        else
         {
             return null;
         }
 
-        var cut = Cut(text!, MaxMessageLength);
-        result["message"] = cut;
-        result["formatted"] = cut;
+        if (logEntry.Params is { Count: > 0 })
+        {
+            var values = ExtraSanitizer.SanitizeList(logEntry.Params, MaxLogEntryParams);
+            if (values.Count > 0)
+            {
+                result["params"] = values;
+            }
+        }
+
         return result;
     }
 

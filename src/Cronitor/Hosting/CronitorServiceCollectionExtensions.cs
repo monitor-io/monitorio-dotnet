@@ -31,7 +31,7 @@ public static class CronitorServiceCollectionExtensions
             services.AddSingleton(new CronitorOptionsConfigurator(configure));
         }
 
-        services.TryAddSingleton(CreateClient);
+        RegisterDefaultClient(services);
         RegisterCommon(services);
         return services;
     }
@@ -39,7 +39,8 @@ public static class CronitorServiceCollectionExtensions
     /// <summary>
     /// Registers an existing <see cref="CronitorClient"/> as a singleton along with
     /// <see cref="CronitorLoggerProvider"/> and a hosted service that flushes queued events on
-    /// host shutdown. Calling this method more than once does not register duplicate services.
+    /// host shutdown. Replaces any earlier <see cref="CronitorClient"/> registration without
+    /// duplicating the provider or hosted service.
     /// </summary>
     public static IServiceCollection AddCronitor(this IServiceCollection services, CronitorClient client)
     {
@@ -53,15 +54,21 @@ public static class CronitorServiceCollectionExtensions
             throw new ArgumentNullException(nameof(client));
         }
 
-        services.TryAddSingleton(client);
+        services.Replace(ServiceDescriptor.Singleton(client));
         RegisterCommon(services);
         return services;
     }
 
+    internal static void RegisterDefaultClient(IServiceCollection services) =>
+        services.TryAddSingleton(CreateClient);
+
+    internal static void RegisterHostedService(IServiceCollection services) =>
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, CronitorHostedService>());
+
     private static void RegisterCommon(IServiceCollection services)
     {
         CronitorLoggingBuilderExtensions.AddProviderRegistration(services);
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, CronitorHostedService>());
+        RegisterHostedService(services);
     }
 
     private static CronitorClient CreateClient(IServiceProvider services)
@@ -80,12 +87,7 @@ public static class CronitorServiceCollectionExtensions
 
         // Resolve ILoggerFactory lazily so building ILoggerFactory -> CronitorLoggerProvider -> CronitorClient has no cycle.
         var client = new CronitorClient(options, logger: new LazyClientLogger(services));
-        var hostEnvironment = services.GetService<IHostEnvironment>()?.EnvironmentName;
-        if (!string.IsNullOrEmpty(hostEnvironment))
-        {
-            client.HostEnvironment = hostEnvironment;
-        }
-
+        client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
         return client;
     }
 
