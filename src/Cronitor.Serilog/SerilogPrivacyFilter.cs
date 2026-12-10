@@ -6,13 +6,16 @@ using Serilog.Events;
 namespace Cronitor.Serilog;
 
 /// <summary>
-/// Makes a Serilog event safe to send before the sink reads it: the text of every property value
-/// passes through <see cref="FilterText"/>. Everything the sink sends (the rendered message,
+/// Makes a Serilog event safe to send before the sink reads it: the value of a credential-like
+/// name becomes <c>[Filtered]</c>, and the text of every other property value passes through
+/// <see cref="FilterText"/>. Everything the sink sends (the rendered message,
 /// <c>logentry.params</c>, <c>extra</c>, breadcrumb data) is made from the filtered event.
 /// </summary>
 internal static class SerilogPrivacyFilter
 {
     private const int MaxDepth = 10;
+
+    private static readonly ScalarValue FilteredValue = new(new FilteredText(SensitiveNames.Filtered));
 
     /// <summary>The event with its property values filtered; the same instance when nothing changed.</summary>
     public static LogEvent Apply(LogEvent logEvent, bool sendDefaultPii)
@@ -20,7 +23,7 @@ internal static class SerilogPrivacyFilter
         List<LogEventProperty>? changed = null;
         foreach (var property in logEvent.Properties)
         {
-            var value = FilterValue(property.Value, sendDefaultPii, 0);
+            var value = FilterNamed(property.Key, property.Value, sendDefaultPii, 0);
             if (!ReferenceEquals(value, property.Value))
             {
                 changed ??= new List<LogEventProperty>();
@@ -47,6 +50,14 @@ internal static class SerilogPrivacyFilter
     /// </summary>
     public static string? FilterText(string? text, bool sendDefaultPii) =>
         text is null ? null : UrlFilter.FilterText(text, sendDefaultPii);
+
+    // The value stored under a property name, a structure member or a dictionary key: of a
+    // credential-like name (SensitiveNames.IsSensitive) it becomes [Filtered], rendered without
+    // quotes.
+    private static LogEventPropertyValue FilterNamed(string? name, LogEventPropertyValue value, bool sendDefaultPii, int depth) =>
+        value is not ScalarValue { Value: null } && SensitiveNames.IsSensitive(name)
+            ? FilteredValue
+            : FilterValue(value, sendDefaultPii, depth);
 
     private static LogEventPropertyValue FilterValue(LogEventPropertyValue value, bool sendDefaultPii, int depth)
     {
@@ -90,7 +101,7 @@ internal static class SerilogPrivacyFilter
                     var any = false;
                     for (var i = 0; i < properties.Count; i++)
                     {
-                        var filtered = FilterValue(properties[i].Value, sendDefaultPii, depth + 1);
+                        var filtered = FilterNamed(properties[i].Name, properties[i].Value, sendDefaultPii, depth + 1);
                         if (!ReferenceEquals(filtered, properties[i].Value))
                         {
                             any = true;
@@ -107,7 +118,7 @@ internal static class SerilogPrivacyFilter
                     var any = false;
                     for (var i = 0; i < elements.Count; i++)
                     {
-                        var filtered = FilterValue(elements[i].Value, sendDefaultPii, depth + 1);
+                        var filtered = FilterNamed(elements[i].Key.Value as string, elements[i].Value, sendDefaultPii, depth + 1);
                         if (!ReferenceEquals(filtered, elements[i].Value))
                         {
                             any = true;

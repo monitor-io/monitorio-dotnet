@@ -36,6 +36,47 @@ public class SerilogPrivacyTests
         Assert.DoesNotContain("section", raw);
     }
 
+    [Fact]
+    public void AValueWithASensitiveNameIsFilteredEverywhere()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration().WriteTo.Cronitor(harness.Client).CreateLogger();
+
+        logger.Information("login {User} with {Password}", "grace", "pw-crumb");
+        logger.ForContext("SessionId", "s-ctx")
+            .Error(
+                "order {OrderId} failed for {Customer} pw {Password} key {ApiKey} login {@Login} headers {Headers}",
+                42,
+                "grace",
+                "pw-event",
+                "k-event",
+                new { Name = "grace", Password = "pw-struct" },
+                new Dictionary<string, string> { ["Authorization"] = "Bearer t-dict", ["Accept"] = "*/*" });
+
+        var ev = harness.Event();
+        var logEntry = ev.GetProperty("logentry");
+        Assert.StartsWith("order 42 failed for \"grace\" pw [Filtered] key [Filtered] login", logEntry.GetProperty("formatted").GetString());
+        var parameters = logEntry.GetProperty("params");
+        Assert.Equal(42, parameters[0].GetInt32());
+        Assert.Equal("grace", parameters[1].GetString());
+        Assert.Equal("[Filtered]", parameters[2].GetString());
+        Assert.Equal("[Filtered]", parameters[3].GetString());
+        Assert.Equal("grace", parameters[4].GetProperty("Name").GetString());
+        Assert.Equal("[Filtered]", parameters[4].GetProperty("Password").GetString());
+        Assert.Equal("[Filtered]", parameters[5].GetProperty("Authorization").GetString());
+        Assert.Equal("*/*", parameters[5].GetProperty("Accept").GetString());
+        Assert.Equal("[Filtered]", ev.GetProperty("extra").GetProperty("SessionId").GetString());
+
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
+        Assert.Equal("login \"grace\" with [Filtered]", crumb.GetProperty("message").GetString());
+        Assert.Equal("[Filtered]", crumb.GetProperty("data").GetProperty("Password").GetString());
+        var raw = Raw(ev);
+        Assert.DoesNotContain("pw-", raw);
+        Assert.DoesNotContain("k-event", raw);
+        Assert.DoesNotContain("t-dict", raw);
+        Assert.DoesNotContain("s-ctx", raw);
+    }
+
     /// <summary>The event without its stack traces: their source lines are the lines of this test.</summary>
     internal static string Raw(JsonElement ev)
     {

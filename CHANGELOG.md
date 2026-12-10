@@ -42,7 +42,9 @@ All notable changes to this project are documented in this file.
   and `extra` conversion, active-scope breadcrumbs, and SDK-category / re-entrancy suppression.
   Absolute URLs in the message, template and property values lose their user, password and
   fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
-  credential-like names).
+  credential-like names). The value of a property, destructured member or dictionary key with a
+  credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
+  rendered message.
 
 ### Changed
 
