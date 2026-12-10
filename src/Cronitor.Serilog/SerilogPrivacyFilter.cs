@@ -58,65 +58,65 @@ internal static class SerilogPrivacyFilter
         switch (value)
         {
             case ScalarValue { Value: string text }:
-            {
-                var filtered = FilterText(text, sendDefaultPii)!;
-                return ReferenceEquals(filtered, text) ? value : new ScalarValue(filtered);
-            }
+                {
+                    var filtered = FilterText(text, sendDefaultPii)!;
+                    return ReferenceEquals(filtered, text) ? value : new ScalarValue(filtered);
+                }
 
             case ScalarValue { Value: Uri uri }:
-            {
-                var text = uri.ToString();
-                var filtered = FilterText(text, sendDefaultPii)!;
-                return ReferenceEquals(filtered, text) ? value : new ScalarValue(new FilteredText(filtered));
-            }
+                {
+                    var text = uri.ToString();
+                    var filtered = FilterText(text, sendDefaultPii)!;
+                    return ReferenceEquals(filtered, text) ? value : new ScalarValue(new FilteredText(filtered));
+                }
 
             case SequenceValue sequence:
-            {
-                var elements = sequence.Elements.ToList();
-                var any = false;
-                for (var i = 0; i < elements.Count; i++)
                 {
-                    var filtered = FilterValue(elements[i], sendDefaultPii, depth + 1);
-                    any |= !ReferenceEquals(filtered, elements[i]);
-                    elements[i] = filtered;
-                }
+                    var elements = sequence.Elements.ToList();
+                    var any = false;
+                    for (var i = 0; i < elements.Count; i++)
+                    {
+                        var filtered = FilterValue(elements[i], sendDefaultPii, depth + 1);
+                        any |= !ReferenceEquals(filtered, elements[i]);
+                        elements[i] = filtered;
+                    }
 
-                return any ? new SequenceValue(elements) : value;
-            }
+                    return any ? new SequenceValue(elements) : value;
+                }
 
             case StructureValue structure:
-            {
-                var properties = structure.Properties.ToList();
-                var any = false;
-                for (var i = 0; i < properties.Count; i++)
                 {
-                    var filtered = FilterValue(properties[i].Value, sendDefaultPii, depth + 1);
-                    if (!ReferenceEquals(filtered, properties[i].Value))
+                    var properties = structure.Properties.ToList();
+                    var any = false;
+                    for (var i = 0; i < properties.Count; i++)
                     {
-                        any = true;
-                        properties[i] = new LogEventProperty(properties[i].Name, filtered);
+                        var filtered = FilterValue(properties[i].Value, sendDefaultPii, depth + 1);
+                        if (!ReferenceEquals(filtered, properties[i].Value))
+                        {
+                            any = true;
+                            properties[i] = new LogEventProperty(properties[i].Name, filtered);
+                        }
                     }
-                }
 
-                return any ? new StructureValue(properties, structure.TypeTag) : value;
-            }
+                    return any ? new StructureValue(properties, structure.TypeTag) : value;
+                }
 
             case DictionaryValue dictionary:
-            {
-                var elements = dictionary.Elements.ToList();
-                var any = false;
-                for (var i = 0; i < elements.Count; i++)
                 {
-                    var filtered = FilterValue(elements[i].Value, sendDefaultPii, depth + 1);
-                    if (!ReferenceEquals(filtered, elements[i].Value))
+                    var elements = dictionary.Elements.ToList();
+                    var any = false;
+                    for (var i = 0; i < elements.Count; i++)
                     {
-                        any = true;
-                        elements[i] = new KeyValuePair<ScalarValue, LogEventPropertyValue>(elements[i].Key, filtered);
+                        var filtered = FilterValue(elements[i].Value, sendDefaultPii, depth + 1);
+                        if (!ReferenceEquals(filtered, elements[i].Value))
+                        {
+                            any = true;
+                            elements[i] = new KeyValuePair<ScalarValue, LogEventPropertyValue>(elements[i].Key, filtered);
+                        }
                     }
-                }
 
-                return any ? new DictionaryValue(elements) : value;
-            }
+                    return any ? new DictionaryValue(elements) : value;
+                }
 
             default:
                 return value;
