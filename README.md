@@ -472,6 +472,8 @@ All exceptions derive from `CronitorException`:
 
 Capturing exceptions and messages never throws.
 
+A call that cannot reach the API or times out throws `HttpRequestException`. So does a call whose answer is larger than 32 MB: responses are read into memory up to that size and no further. Of an error answer the first 64 KB are kept for the exception message. The body of a ping response and of the response to an error event is not read.
+
 ## Package Configuration
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `ApiVersion` and an `Environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`; `CronitorOptions` reads them when constructed.

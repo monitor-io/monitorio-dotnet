@@ -73,7 +73,7 @@ public sealed class Monitor
             options ??= new PingOptions();
             var url = _client.PingUrl(apiKey!, Key) + CronitorClient.BuildQuery(BuildPingParameters(options));
             using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
-            using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken).ConfigureAwait(false);
+            using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken, readBody: false).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _client.Logger.LogError("Ping for monitor '{Key}' failed with HTTP {Status}.", Key, (int)response.StatusCode);

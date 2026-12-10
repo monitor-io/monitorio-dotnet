@@ -62,6 +62,11 @@ All notable changes to this project are documented in this file.
 - The `message` of the `fail` and `complete` pings of `JobAsync` / `Job` (the exception message
   and the return value) is scrubbed like event text before it is put in the ping URL. A
   `PingOptions.Message` set by the application is sent as given.
+- Responses are read with a size limit. The body of a ping response is not read, nor that of
+  the response to an error event sent through an `HttpClient` you pass in. A Monitor API
+  answer over 32 MB fails the call with `HttpRequestException`, and of an error answer the first
+  64 KB are kept. Before, a server that answered with an endless body was read until memory ran
+  out.
 
 ## 2.0.0
 
