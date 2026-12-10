@@ -128,6 +128,51 @@ public class EventScrubbingTests
         Assert.Equal("login bob password=[Filtered]", logEntry["formatted"]);
     }
 
+    [Fact]
+    public void The_API_key_is_removed_from_event_text_and_breadcrumb_data()
+    {
+        using var harness = new CaptureHarness();
+        var pingUrl = $"https://cronitor.link/p/{CaptureHarness.ApiKey}/nightly-import?state=run";
+        harness.Client.AddBreadcrumb(
+            "Sending HTTP request GET " + pingUrl,
+            category: "System.Net.Http.HttpClient.cronitor.ClientHandler",
+            data: new Dictionary<string, string> { ["Uri"] = pingUrl, ["HttpMethod"] = "GET" });
+
+        harness.Client.CaptureException(new HttpRequestException("GET " + pingUrl + " failed"));
+
+        var ev = harness.Event();
+        const string Masked = "https://cronitor.link/p/[Filtered]/nightly-import?state=run";
+        Assert.Equal("GET " + Masked + " failed", ev.GetProperty("exception").GetProperty("values")[0].GetProperty("value").GetString());
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
+        Assert.Equal("Sending HTTP request GET " + Masked, crumb.GetProperty("message").GetString());
+        Assert.Equal(Masked, crumb.GetProperty("data").GetProperty("Uri").GetString());
+        Assert.Equal("GET", crumb.GetProperty("data").GetProperty("HttpMethod").GetString());
+        Assert.DoesNotContain(CaptureHarness.ApiKey, ev.GetRawText());
+    }
+
+    [Fact]
+    public void The_first_part_of_an_API_key_that_the_length_limit_cut_is_removed()
+    {
+        using var harness = new CaptureHarness();
+        var text = new string('x', EventBuilder.MaxMessageLength - 12) + CaptureHarness.ApiKey;
+
+        harness.Client.CaptureMessage(text);
+
+        var formatted = harness.Event().GetProperty("message").GetProperty("formatted").GetString()!;
+        Assert.EndsWith("x[Filtered]", formatted);
+        Assert.DoesNotContain("harness-api", formatted);
+    }
+
+    [Fact]
+    public void A_client_without_an_API_key_sends_text_as_it_is()
+    {
+        using var harness = new CaptureHarness(o => o.ApiKey = null);
+
+        harness.Client.CaptureMessage("nothing to remove here");
+
+        Assert.Equal("nothing to remove here", harness.Event().GetProperty("message").GetProperty("formatted").GetString());
+    }
+
     private static void AssertNoneOf(JsonElement ev, params string[] secrets)
     {
         var raw = ev.GetRawText();

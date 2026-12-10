@@ -53,6 +53,9 @@ All notable changes to this project are documented in this file.
   queued: the token after `Bearer` or `Basic`, the user and password of a URL and the value of
   `name=value` or `name: value` with a credential-like name become `[Filtered]`. The server
   removed these already; now they do not leave the machine.
+- The API key is replaced with `[Filtered]` wherever it occurs in that text and in breadcrumb
+  data. A ping URL holds the key, and such a URL can reach an event through an exception
+  message or through the request log of an `IHttpClientFactory` client.
 
 ## 2.0.0
 
