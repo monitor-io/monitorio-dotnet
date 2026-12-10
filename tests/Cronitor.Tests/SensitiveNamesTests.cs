@@ -88,6 +88,30 @@ public class SensitiveNamesTests
     }
 
     [Theory]
+    [InlineData("x-api-key")]
+    [InlineData("private_key")]
+    [InlineData("AccessKeys")]
+    [InlineData("client-key")]
+    [InlineData("KEY")]
+    public void Key_after_a_word_that_says_what_it_unlocks_is_sensitive_everywhere(string name)
+    {
+        Assert.True(SensitiveNames.IsSensitive(name));
+        Assert.True(SensitiveNames.IsSensitiveRequestParameter(name));
+    }
+
+    [Theory]
+    [InlineData("inner_key")]
+    [InlineData("cache_key")]
+    [InlineData("sort_key")]
+    [InlineData("partitionKey")]
+    [InlineData("key_id")]
+    public void Other_names_with_the_word_key_are_sensitive_in_a_request_only(string name)
+    {
+        Assert.True(SensitiveNames.IsSensitiveRequestParameter(name));
+        Assert.False(SensitiveNames.IsSensitive(name));
+    }
+
+    [Theory]
     [InlineData("state")]
     [InlineData("refresh")]
     public void OAuth_names_with_everyday_meanings_are_sensitive_in_a_query_only(string name)
