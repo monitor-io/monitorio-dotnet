@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## 2.1.0
 
 ### Added
 
@@ -21,7 +21,8 @@ All notable changes to this project are documented in this file.
 - `CronitorOptions.BeforeSend` (`CronitorEvent`) to inspect, modify or drop events before delivery.
 - `CronitorOptions.SampleRate` (`0.0`–`1.0`) applied per event before `BeforeSend`.
 - `CronitorOptions.MaxBreadcrumbs`, `InAppInclude`, `InAppExclude` and `SendDefaultPii`.
-  `SendDefaultPii` is a switch for framework integrations; nothing in this package reads it.
+  `SendDefaultPii` controls what the `ILogger` provider, `Cronitor.Sdk.AspNetCore` and
+  `Cronitor.Sdk.Serilog` send; it is `false` by default.
 - A symbol package (`.snupkg`) with SourceLink, and the source commit in the package metadata,
   so a debugger can step into the SDK's source.
 - String-keyed `Exception.Data` entries sent in each exception's `mechanism.data`.
