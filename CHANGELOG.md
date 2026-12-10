@@ -35,7 +35,9 @@ All notable changes to this project are documented in this file.
   route-pattern `transaction` and MVC `route.controller`/`route.action` tags, lazy claims-based
   `user` (respecting `SendDefaultPii`), filtered request headers/query/cookies and opt-in 8 KB
   JSON/form body capture, and request-start `http` breadcrumbs. The user and password of a URL
-  in a query value, a URL-valued header or a captured body value are `[Filtered]`.
+  in a query value, a URL-valued header or a captured body value are `[Filtered]`. With
+  `SendDefaultPii = false` every query value is `[Filtered]` (names are kept) in `query_string`,
+  URL-valued headers and the `http` breadcrumb.
 
 ### Changed
 

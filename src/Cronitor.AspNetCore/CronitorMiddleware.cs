@@ -320,7 +320,7 @@ internal sealed class CronitorMiddleware
         {
             Url = state.Url,
             Method = state.Method,
-            QueryString = RequestDataFilter.FilterQueryString(state.RawQuery),
+            QueryString = RequestDataFilter.FilterQueryString(state.RawQuery, sendDefaultPii),
             Cookies = RequestDataFilter.FilterCookies(context.Request.Headers, sendDefaultPii),
         };
 

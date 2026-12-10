@@ -100,7 +100,7 @@ public class AspNetCoreMiddlewareTests
         var req = syncEv.GetProperty("request");
         Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/orders/42/checkout", req.GetProperty("url").GetString());
         Assert.Equal("GET", req.GetProperty("method").GetString());
-        Assert.Equal("page=2&password=[Filtered]", req.GetProperty("query_string").GetString());
+        Assert.Equal("page=[Filtered]&password=[Filtered]", req.GetProperty("query_string").GetString());
 
         var crumbs = syncEv.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
         var httpCrumb = Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
@@ -223,7 +223,7 @@ public class AspNetCoreMiddlewareTests
         var req = ev.GetProperty("request");
         Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/reports/7/notice", req.GetProperty("url").GetString());
         Assert.Equal("GET", req.GetProperty("method").GetString());
-        Assert.Equal("page=2&token=[Filtered]", req.GetProperty("query_string").GetString());
+        Assert.Equal("page=[Filtered]&token=[Filtered]", req.GetProperty("query_string").GetString());
         Assert.Equal("CronitorTest/1.0", req.GetProperty("headers").GetProperty("User-Agent").GetString());
         Assert.False(string.IsNullOrEmpty(envelopes[0].Tag("RequestId")));
 
@@ -280,7 +280,7 @@ public class AspNetCoreMiddlewareTests
         var req = ev.GetProperty("request");
         Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/mvc/orders/19/review", req.GetProperty("url").GetString());
         Assert.Equal("GET", req.GetProperty("method").GetString());
-        Assert.Equal("page=3", req.GetProperty("query_string").GetString());
+        Assert.Equal("page=[Filtered]", req.GetProperty("query_string").GetString());
 
         Assert.Equal("o-19", envelope.Tag("order"));
         var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
@@ -402,8 +402,9 @@ public class AspNetCoreMiddlewareTests
             Assert.False(r.TryGetProperty("cookies", out _));
 
             var qs = r.GetProperty("query_string").GetString()!;
-            Assert.Contains("page=1", qs);
-            Assert.Contains("author=ada", qs);
+            // Without personal data no query value is sent, only the names.
+            Assert.Contains("page=[Filtered]", qs);
+            Assert.Contains("author=[Filtered]", qs);
             foreach (var key in new[]
                      {
                          "password", "passwd", "secret", "token", "api_key", "apikey", "access_token",
@@ -798,7 +799,7 @@ public class AspNetCoreMiddlewareTests
             var req = ev.GetProperty("request");
             Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/rooms/{name}/notice", req.GetProperty("url").GetString());
             Assert.Equal("GET", req.GetProperty("method").GetString());
-            Assert.Equal($"seat={seat}", req.GetProperty("query_string").GetString());
+            Assert.Equal("seat=[Filtered]", req.GetProperty("query_string").GetString());
 
             Assert.Equal(name, envelope.Tag("room"));
             var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
@@ -968,9 +969,10 @@ public class AspNetCoreMiddlewareTests
 
             var request = ev.GetProperty("request");
             var qs = request.GetProperty("query_string").GetString()!;
-            Assert.Contains("keyword=hello", qs);
-            Assert.Contains("country_code=US", qs);
-            Assert.Contains("zipcode=94107", qs);
+            // Without personal data no query value is sent, only the names.
+            Assert.Contains("keyword=[Filtered]", qs);
+            Assert.Contains("country_code=[Filtered]", qs);
+            Assert.Contains("zipcode=[Filtered]", qs);
             foreach (var key in new[]
                      {
                          "code", "otp", "passcode", "passphrase", "assertion", "client_assertion",
@@ -1003,9 +1005,9 @@ public class AspNetCoreMiddlewareTests
             Assert.Equal("corr-1", headers.GetProperty("X-Correlation-ID").GetString());
             Assert.Equal("navigate", headers.GetProperty("Sec-Fetch-Mode").GetString());
             Assert.Equal(
-                "https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=2#top, https://app.example.com/next?token=[Filtered]&ok=1",
+                "https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=[Filtered]#top, https://app.example.com/next?token=[Filtered]&ok=[Filtered]",
                 headers.GetProperty("Referer").GetString());
-            Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=1", headers.GetProperty("Origin").GetString());
+            Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=[Filtered]", headers.GetProperty("Origin").GetString());
 
             await app.Http.PostAsync("/form", new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -1674,7 +1676,9 @@ public class AspNetCoreMiddlewareTests
             ("hotpink", false),
         };
 
+        // The name rules are under test, so personal data is on: without it every query value is filtered.
         await using var app = await KestrelTestApp.StartAsync(
+            configureCore: o => o.SendDefaultPii = true,
             configureAspNetCore: a => a.CaptureRequestBody = true,
             configureApp: web =>
             {
@@ -1825,6 +1829,29 @@ public class AspNetCoreMiddlewareTests
             ),
         };
 
+        // Without personal data every query value is filtered; null where the header is not sent at all.
+        var expectedWithoutPii = new string?[]
+        {
+            "https://app.example/search?tags=[Filtered]&token=[Filtered]",
+            "https://app.example/files?paths=[Filtered]&token=[Filtered]",
+            "https://app.example/files?paths=[Filtered]&access_token=[Filtered]",
+            "https://app.example/cb?allowed=[Filtered]&client_secret=[Filtered]",
+            "https://app.example/#/reset?dirs=[Filtered]&code=[Filtered]",
+            "https://app.example/?x=[Filtered]&session=[Filtered]",
+            null,
+            null,
+            "https://app.example/files?paths=[Filtered]&token=[Filtered]&ok=[Filtered]",
+            null,
+            "https://app.example/login?password=[Filtered]",
+            "https://app.example/cb?token=[Filtered]",
+            "https://app.example/cb?token=[Filtered]",
+            "https://app.example/cb?client_secret=[Filtered]",
+            null,
+            "https://a/?x=[Filtered]",
+            null,
+        };
+        Assert.Equal(cases.Length, expectedWithoutPii.Length);
+
         await using var app = await KestrelTestApp.StartAsync(
             configureCore: o => o.SendDefaultPii = sendDefaultPii,
             configureApp: web => web.MapGet("/boom", () => { throw new InvalidOperationException("boom"); }));
@@ -1849,7 +1876,7 @@ public class AspNetCoreMiddlewareTests
             }
             else
             {
-                Assert.Equal(expected, headers.GetProperty(header).GetString());
+                Assert.Equal(sendDefaultPii ? expected : expectedWithoutPii[i], headers.GetProperty(header).GetString());
             }
 
             Assert.DoesNotContain("SECRET", headers.GetRawText(), StringComparison.Ordinal);

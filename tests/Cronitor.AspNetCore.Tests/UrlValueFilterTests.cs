@@ -20,6 +20,30 @@ public class UrlValueFilterTests
         });
     }
 
+    [Theory]
+    [InlineData(false, "email=[Filtered]&page=[Filtered]&flag&empty=&token=[Filtered]", "https://app.example/r?q=[Filtered]&ok=[Filtered]")]
+    [InlineData(true, "email=bob%40example.com&page=2&flag&empty=&token=[Filtered]", "https://app.example/r?q=hello&ok=1")]
+    public async Task WithoutPersonalDataNoQueryValueOfTheRequestIsSent(bool sendDefaultPii, string expectedQuery, string expectedReferer)
+    {
+        await using var app = await KestrelTestApp.StartAsync(configureCore: o => o.SendDefaultPii = sendDefaultPii, configureApp: MapEndpoints);
+        using var message = new HttpRequestMessage(HttpMethod.Get, "/boom?email=bob%40example.com&page=2&flag&empty=&token=t-1");
+        message.Headers.TryAddWithoutValidation("Referer", "https://app.example/r?q=hello&ok=1");
+        using var response = await app.Http.SendAsync(message);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+        var ev = app.Harness.Event();
+        var request = ev.GetProperty("request");
+        Assert.Equal(expectedQuery, request.GetProperty("query_string").GetString());
+        Assert.Equal(expectedReferer, request.GetProperty("headers").GetProperty("Referer").GetString());
+
+        // The URL, the transaction and the request breadcrumb never held the query.
+        Assert.DoesNotContain("?", request.GetProperty("url").GetString());
+        Assert.DoesNotContain("?", ev.GetProperty("transaction").GetString());
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().Single(c => c.GetProperty("category").GetString() == "http");
+        Assert.Equal("GET /boom", crumb.GetProperty("message").GetString());
+        Assert.DoesNotContain("?", crumb.GetProperty("data").GetProperty("url").GetString());
+    }
+
     [Fact]
     public async Task TheUserAndPasswordOfAUrlInsideAQueryValueOrAUrlHeaderAreFiltered()
     {

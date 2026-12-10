@@ -238,9 +238,16 @@ internal static class RequestDataFilter
         "pwd",
     };
 
-    public static string? FilterQueryString(string? rawQuery) => FilterQueryString(rawQuery, depth: 0);
+    /// <summary>
+    /// A query string as it may be sent. With <paramref name="sendDefaultPii"/> off every value
+    /// becomes <c>[Filtered]</c> and the names stay (a name without a value stays as it is). With
+    /// it on the values of credential-like names are filtered, and a value that is a URL is
+    /// filtered as a URL.
+    /// </summary>
+    public static string? FilterQueryString(string? rawQuery, bool sendDefaultPii = true) =>
+        FilterQueryString(rawQuery, depth: 0, sendDefaultPii);
 
-    private static string? FilterQueryString(string? rawQuery, int depth)
+    private static string? FilterQueryString(string? rawQuery, int depth, bool sendDefaultPii = true)
     {
         if (string.IsNullOrEmpty(rawQuery))
         {
@@ -265,7 +272,11 @@ internal static class RequestDataFilter
             {
                 var rawKey = part.Substring(0, eq);
                 var decodedKey = TryUrlDecode(rawKey);
-                if (IsSensitiveParameterName(decodedKey, inQuery: true))
+                if (!sendDefaultPii && eq < part.Length - 1)
+                {
+                    sb.Append(rawKey).Append('=').Append(FilteredValue);
+                }
+                else if (IsSensitiveParameterName(decodedKey, inQuery: true))
                 {
                     sb.Append(rawKey).Append('=').Append(FilteredValue);
                 }
@@ -321,7 +332,7 @@ internal static class RequestDataFilter
             var nestedQuery = fragmentIndex >= 0
                 ? withoutUserInfo.Substring(queryIndex + 1, fragmentIndex - queryIndex - 1)
                 : withoutUserInfo.Substring(queryIndex + 1);
-            var filtered = FilterQueryString(nestedQuery, depth + 1);
+            var filtered = FilterQueryString(nestedQuery, depth + 1, sendDefaultPii: true);
             if (filtered is not null && !string.Equals(filtered, nestedQuery, StringComparison.Ordinal))
             {
                 rebuilt = withoutUserInfo.Substring(0, queryIndex + 1)
@@ -373,7 +384,7 @@ internal static class RequestDataFilter
             else if (IsUrlValuedHeaderName(name) || HoldsAbsoluteUrl(header.Value))
             {
                 // A URL header is known by its value too: X-Callback, X-Return-To, ...
-                result[name] = FilterUrlHeaderValues(header.Value);
+                result[name] = FilterUrlHeaderValues(header.Value, sendDefaultPii);
             }
             else if (IsBaggageHeaderName(name))
             {
@@ -554,7 +565,7 @@ internal static class RequestDataFilter
         return HasSensitiveSegment(name, SensitiveSegments, checkSensitiveCodePrefix: true);
     }
 
-    internal static string FilterUrlHeaderValues(StringValues values)
+    internal static string FilterUrlHeaderValues(StringValues values, bool sendDefaultPii = true)
     {
         if (values.Count == 0)
         {
@@ -563,29 +574,29 @@ internal static class RequestDataFilter
 
         if (values.Count == 1)
         {
-            return FilterUrlHeaderValue(values[0] ?? string.Empty);
+            return FilterUrlHeaderValue(values[0] ?? string.Empty, sendDefaultPii);
         }
 
         var parts = new string[values.Count];
         for (var i = 0; i < values.Count; i++)
         {
-            parts[i] = FilterUrlHeaderValue(values[i] ?? string.Empty);
+            parts[i] = FilterUrlHeaderValue(values[i] ?? string.Empty, sendDefaultPii);
         }
 
         return string.Join(", ", parts);
     }
 
-    internal static string FilterUrlHeaderValue(string value)
+    internal static string FilterUrlHeaderValue(string value, bool sendDefaultPii = true)
     {
         if (string.IsNullOrEmpty(value) || value.IndexOf(',') < 0)
         {
-            return FilterUrlQuery(value);
+            return FilterUrlQuery(value, sendDefaultPii);
         }
 
         var sb = new StringBuilder(value.Length);
         var segmentStart = 0;
         var searchPos = 0;
-        var scanner = new SegmentQueryScanner(0);
+        var scanner = new SegmentQueryScanner(0, sendDefaultPii);
         while (searchPos < value.Length)
         {
             var comma = value.IndexOf(',', searchPos);
@@ -605,11 +616,11 @@ internal static class RequestDataFilter
             if (StartsUrlHeaderEntryWithQuery(value, nextStart, candidateEnd)
                 && !scanner.IsCommaInSensitiveParameter(value, comma))
             {
-                sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart)));
+                sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart), sendDefaultPii));
                 sb.Append(value, comma, nextStart - comma);
                 segmentStart = nextStart;
                 searchPos = nextStart;
-                scanner = new SegmentQueryScanner(nextStart);
+                scanner = new SegmentQueryScanner(nextStart, sendDefaultPii);
             }
             else
             {
@@ -617,7 +628,7 @@ internal static class RequestDataFilter
             }
         }
 
-        sb.Append(FilterUrlQuery(value.Substring(segmentStart)));
+        sb.Append(FilterUrlQuery(value.Substring(segmentStart), sendDefaultPii));
         return sb.ToString();
     }
 
@@ -731,6 +742,7 @@ internal static class RequestDataFilter
 
     private struct SegmentQueryScanner
     {
+        private readonly bool _everyValueFiltered;
         private int _scannedPos;
         private int _queryIndex;
         private bool _inFragment;
@@ -739,8 +751,11 @@ internal static class RequestDataFilter
         private bool _hasCheckedKey;
         private bool _isSensitiveKey;
 
-        public SegmentQueryScanner(int start)
+        // Without SendDefaultPii every query value is filtered, so a comma inside any value
+        // belongs to that value.
+        public SegmentQueryScanner(int start, bool sendDefaultPii)
         {
+            _everyValueFiltered = !sendDefaultPii;
             _scannedPos = start;
             _queryIndex = -1;
             _inFragment = false;
@@ -793,7 +808,7 @@ internal static class RequestDataFilter
             if (!_hasCheckedKey)
             {
                 var rawKey = value.Substring(_paramStart, _paramEqIndex - _paramStart);
-                _isSensitiveKey = IsSensitiveParameterName(TryUrlDecode(rawKey), inQuery: true);
+                _isSensitiveKey = _everyValueFiltered || IsSensitiveParameterName(TryUrlDecode(rawKey), inQuery: true);
                 _hasCheckedKey = true;
             }
 
@@ -801,7 +816,7 @@ internal static class RequestDataFilter
         }
     }
 
-    internal static string FilterUrlQuery(string value)
+    internal static string FilterUrlQuery(string value, bool sendDefaultPii = true)
     {
         if (string.IsNullOrEmpty(value))
         {
@@ -824,7 +839,7 @@ internal static class RequestDataFilter
             return value;
         }
 
-        var filtered = FilterQueryString(rawQuery) ?? string.Empty;
+        var filtered = FilterQueryString(rawQuery, sendDefaultPii) ?? string.Empty;
         var prefix = value.Substring(0, queryIndex + 1);
         var suffix = fragmentIndex >= 0 ? value.Substring(fragmentIndex) : string.Empty;
         return prefix + filtered + suffix;

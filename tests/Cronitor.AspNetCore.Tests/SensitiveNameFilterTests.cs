@@ -11,8 +11,11 @@ public sealed class FailingEndpointFixture : IAsyncLifetime
 {
     private KestrelTestApp? _app;
 
+    // With SendDefaultPii off every query value is filtered, whatever its name. The name rules
+    // tested here decide what is filtered when it is on.
     public async Task InitializeAsync() =>
         _app = await KestrelTestApp.StartAsync(
+            configureCore: o => o.SendDefaultPii = true,
             configureApp: web => web.MapGet("/boom", string () => throw new InvalidOperationException("query boom")));
 
     public async Task DisposeAsync()
