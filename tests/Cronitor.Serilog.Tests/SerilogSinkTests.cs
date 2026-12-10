@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Serilog;
@@ -515,6 +516,105 @@ public class SerilogSinkTests
                     && string.Equals(cat.GetString(), "Microsoft.AspNetCore.Hosting.Diagnostics", StringComparison.Ordinal));
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SerilogRequestLoggingDoesNotClaimRequestErrors(bool withExceptionHandler)
+    {
+        using var ingest = new LoopbackIngestServer();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.UseCronitor(o =>
+        {
+            o.IngestKey = CaptureHarness.IngestKey;
+            o.IngestUrl = ingest.Url;
+            o.CaptureUnhandledExceptions = false;
+        });
+
+        // The setup of the README: Serilog replaces the logging providers and writes to the sink.
+        builder.Services.AddSerilog((sp, lc) => lc
+            .MinimumLevel.Information()
+            .WriteTo.Cronitor(sp.GetRequiredService<CronitorClient>()));
+
+        await using var app = builder.Build();
+        if (withExceptionHandler)
+        {
+            app.UseExceptionHandler(b => b.Run(ctx =>
+            {
+                ctx.Response.StatusCode = 500;
+                return Task.CompletedTask;
+            }));
+        }
+
+        app.UseSerilogRequestLogging();
+        app.MapGet("/ok", () => "ok");
+        app.MapGet("/status500", () => Results.StatusCode(500));
+        app.MapGet("/throw", () => { throw new InvalidOperationException("request boom"); });
+        app.MapGet("/logged", (ILoggerFactory loggers) =>
+        {
+            loggers.CreateLogger("Shop.Orders").LogError(new TimeoutException("own log"), "Order {OrderId} failed", 5);
+            return "logged";
+        });
+
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>()
+            .Features.Get<IServerAddressesFeature>()!
+            .Addresses.First();
+        var client = app.Services.GetRequiredService<CronitorClient>();
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+
+        // Request logging writes a 5xx completion line at Error. A status code alone is not an event.
+        using (var ok = await http.GetAsync("/ok"))
+        {
+            Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        }
+
+        using (var status = await http.GetAsync("/status500"))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, status.StatusCode);
+        }
+
+        Assert.True(client.Flush(TimeSpan.FromSeconds(5)));
+        Assert.Empty(ingest.Envelopes);
+
+        // Request logging logs the exception at Error and lets it continue. The middleware reports it.
+        using (var boom = await http.GetAsync("/throw"))
+        {
+            Assert.Equal(HttpStatusCode.InternalServerError, boom.StatusCode);
+        }
+
+        Assert.True(client.Flush(TimeSpan.FromSeconds(5)));
+        var envelope = Assert.Single(ingest.Envelopes);
+        var ex = Assert.Single(envelope.Exceptions.EnumerateArray());
+        Assert.Equal("request boom", ex.GetProperty("value").GetString());
+        Assert.Equal("AspNetCore.UnhandledException", ex.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+        Assert.Equal("GET /throw", envelope.Event.GetProperty("transaction").GetString());
+        Assert.False(envelope.Event.TryGetProperty("logentry", out _));
+
+        // The completion line of the failed request is kept as a breadcrumb. Serilog puts quotes
+        // around the string values when it renders the line.
+        Assert.Contains(
+            envelope.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray(),
+            crumb => crumb.GetProperty("category").GetString() == "Serilog.AspNetCore.RequestLoggingMiddleware"
+                && crumb.GetProperty("message").GetString()!.StartsWith("HTTP \"GET\" \"/throw\" responded 500", StringComparison.Ordinal));
+
+        // An error the application logs itself is still an event of the sink.
+        using (var logged = await http.GetAsync("/logged"))
+        {
+            Assert.Equal(HttpStatusCode.OK, logged.StatusCode);
+        }
+
+        Assert.True(client.Flush(TimeSpan.FromSeconds(5)));
+        await app.StopAsync();
+
+        var envelopes = ingest.Envelopes;
+        Assert.Equal(2, envelopes.Count);
+        var own = Assert.Single(envelopes[1].Exceptions.EnumerateArray());
+        Assert.Equal("own log", own.GetProperty("value").GetString());
+        Assert.Equal("Serilog", own.GetProperty("mechanism").GetProperty("type").GetString());
     }
 
     [Fact]
