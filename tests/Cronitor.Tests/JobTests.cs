@@ -146,7 +146,7 @@ public class JobTests
         Assert.Empty(client.PendingMonitorAttributes);
         var put = http.Requests[2];
         Assert.Equal(HttpMethod.Put, put.Method);
-        Assert.Equal("https://cronitor.io/api/monitors", put.Path);
+        Assert.Equal("https://monitor.io/api/monitors", put.Path);
         using var body = JsonDocument.Parse(put.Body!);
         var monitor = Assert.Single(body.RootElement.GetProperty("monitors").EnumerateArray());
         Assert.Equal(Key, monitor.GetProperty("key").GetString());

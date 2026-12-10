@@ -72,7 +72,7 @@ public class ConfigTests
         Assert.True(ok);
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Put, req.Method);
-        Assert.Equal("https://cronitor.io/api/monitors.yaml", req.Path);
+        Assert.Equal("https://monitor.io/api/monitors.yaml", req.Path);
         Assert.Contains("rollback: true", req.Body);
         Assert.Contains("replenishment-report:", req.Body);
         Assert.Contains("cronitor-homepage:", req.Body);
@@ -143,7 +143,7 @@ public class ConfigTests
         {
             await client.GenerateConfigAsync();
 
-            Assert.Equal("https://cronitor.io/api/monitors.yaml", http.Requests.Single().Path);
+            Assert.Equal("https://monitor.io/api/monitors.yaml", http.Requests.Single().Path);
             Assert.Equal("jobs:\n  a:\n    schedule: '* * * * *'\n", File.ReadAllText(target));
         }
         finally

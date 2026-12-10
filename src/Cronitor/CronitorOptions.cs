@@ -20,7 +20,7 @@ public sealed class CronitorOptions
     public const string DefaultIngestUrl = "https://ingest.monitor.io";
 
     /// <summary>Default base URL of the Monitor API.</summary>
-    public const string DefaultMonitorApiBaseUrl = "https://cronitor.io/api/monitors";
+    public const string DefaultMonitorApiBaseUrl = "https://monitor.io/api/monitors";
 
     /// <summary>Default of <see cref="MaxBreadcrumbs"/>.</summary>
     public const int DefaultMaxBreadcrumbs = 100;

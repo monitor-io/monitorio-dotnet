@@ -53,7 +53,7 @@ public class PutTests
 
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Put, req.Method);
-        Assert.Equal("https://cronitor.io/api/monitors", req.Path);
+        Assert.Equal("https://monitor.io/api/monitors", req.Path);
         Assert.StartsWith("application/json", req.ContentType);
         Assert.NotNull(req.Message.Headers.Authorization);
         Assert.Equal("2020-10-01", req.Header("Cronitor-Version"));
@@ -139,7 +139,7 @@ public class PutTests
 
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Put, req.Method);
-        Assert.Equal("https://cronitor.io/api/monitors.yaml", req.Path);
+        Assert.Equal("https://monitor.io/api/monitors.yaml", req.Path);
         Assert.StartsWith("application/yaml", req.ContentType);
         Assert.NotNull(req.Message.Headers.Authorization);
         Assert.Contains("rollback: true", req.Body);
@@ -175,7 +175,7 @@ public class PutTests
         Assert.StartsWith("jobs:", yaml);
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Get, req.Method);
-        Assert.Equal("https://cronitor.io/api/monitors.yaml", req.Path);
+        Assert.Equal("https://monitor.io/api/monitors.yaml", req.Path);
         Assert.NotNull(req.Message.Headers.Authorization);
     }
 

@@ -30,8 +30,8 @@ public class ListTests
         Assert.Equal("Monitor 1", monitors[0].Data!.Name);
         Assert.Equal("check", monitors[1].Data!.Type);
         Assert.Equal(2, http.Requests.Count);
-        Assert.Equal("https://cronitor.io/api/monitors/key1", http.Requests[0].Path);
-        Assert.Equal("https://cronitor.io/api/monitors/key2", http.Requests[1].Path);
+        Assert.Equal("https://monitor.io/api/monitors/key1", http.Requests[0].Path);
+        Assert.Equal("https://monitor.io/api/monitors/key2", http.Requests[1].Path);
     }
 
     [Fact]
@@ -56,7 +56,7 @@ public class ListTests
         Assert.Equal("job2", monitors[1].Data!.Key);
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Get, req.Method);
-        Assert.Equal("https://cronitor.io/api/monitors", req.Path);
+        Assert.Equal("https://monitor.io/api/monitors", req.Path);
         Assert.NotNull(req.Message.Headers.Authorization);
         Assert.Equal("job", req.QueryValue("type"));
         Assert.Equal("production", req.QueryValue("group"));

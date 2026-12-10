@@ -43,7 +43,7 @@ public class MonitorApiTests
 
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Get, req.Method);
-        Assert.Equal($"https://cronitor.io/api/monitors/{Key}", req.Path);
+        Assert.Equal($"https://monitor.io/api/monitors/{Key}", req.Path);
         Assert.Equal(ExpectedAuth, req.Message.Headers.Authorization!.ToString());
         Assert.Equal(CronitorClient.UserAgent, req.Header("User-Agent"));
         Assert.Equal("2020-10-01", req.Header("Cronitor-Version"));
@@ -142,7 +142,7 @@ public class MonitorApiTests
 
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Delete, req.Method);
-        Assert.Equal($"https://cronitor.io/api/monitors/{Key}", req.Path);
+        Assert.Equal($"https://monitor.io/api/monitors/{Key}", req.Path);
         Assert.Equal(ExpectedAuth, req.Message.Headers.Authorization!.ToString());
         Assert.Equal(CronitorClient.UserAgent, req.Header("User-Agent"));
     }
@@ -168,9 +168,9 @@ public class MonitorApiTests
 
         Assert.Equal(2, http.Requests.Count);
         Assert.Equal(HttpMethod.Get, http.Requests[0].Method);
-        Assert.Equal($"https://cronitor.io/api/monitors/{Key}/pause/24", http.Requests[0].Path);
+        Assert.Equal($"https://monitor.io/api/monitors/{Key}/pause/24", http.Requests[0].Path);
         Assert.Equal(ExpectedAuth, http.Requests[0].Message.Headers.Authorization!.ToString());
-        Assert.Equal($"https://cronitor.io/api/monitors/{Key}/pause/0", http.Requests[1].Path);
+        Assert.Equal($"https://monitor.io/api/monitors/{Key}/pause/0", http.Requests[1].Path);
     }
 
     [Fact]

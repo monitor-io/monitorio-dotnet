@@ -23,6 +23,10 @@ All notable changes to this project are documented in this file.
   `https://ingest.monitor.io`. EU accounts set `https://eu.ingest.monitor.io`;
   `https://eu.cronitor.link` still works and is treated the same. An `IngestUrl` of
   `https://cronitor.link` also starts at `https://ingest.monitor.io`.
+- `CronitorOptions.DefaultMonitorApiBaseUrl`, the default of `MonitorApiBaseUrl`, is
+  `https://monitor.io/api/monitors`: every REST API call (monitors, YAML config, Error Apps
+  and error groups) goes to `https://monitor.io/api` in place of `https://cronitor.io/api`,
+  with the same paths and authentication. A `MonitorApiBaseUrl` you set is used as before.
 - A ping or an error event that gets no HTTP response from one of Cronitor's ingest hosts is
   not sent to that host again: each host of the region is tried once, so a request waits at most
   `IngestTimeout` for each of them. An `IngestUrl` that is used alone keeps its retries: 3 for a
