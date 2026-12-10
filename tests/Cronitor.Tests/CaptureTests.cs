@@ -167,16 +167,69 @@ public class CaptureTests
             .GetProperty("stacktrace").GetProperty("frames").EnumerateArray().ToList();
         var names = frames.Where(f => f.GetProperty("module").GetString() == typeof(CaptureTests).FullName)
             .Select(f => f.GetProperty("function").GetString()).ToList();
-        Assert.Equal(
-            new[]
-            {
-                nameof(Frames_of_async_methods_lambdas_and_local_functions_carry_the_source_names),
-                nameof(FailsAsync),
-                nameof(FailsAsync) + " { <lambda> }",
-                nameof(FailsAsync) + " { Local }",
-            },
-            names);
+        Assert.Equal(4, names.Count);
+        Assert.Equal(nameof(Frames_of_async_methods_lambdas_and_local_functions_carry_the_source_names), names[0]);
+        Assert.Equal(nameof(FailsAsync), names[1]);
+        Assert.Matches("^" + nameof(FailsAsync) + @" \{ <lambda_\d+> \}$", names[2]);
+        Assert.Equal(nameof(FailsAsync) + " { Local }", names[3]);
         Assert.All(frames, f => Assert.DoesNotMatch("MoveNext|TaskAwaiter|ExceptionDispatchInfo", f.GetProperty("function").GetString() + f.GetProperty("module").GetString()));
+    }
+
+    [Fact]
+    public async Task Lambdas_of_one_method_get_different_function_names_so_their_errors_do_not_share_a_group()
+    {
+        // The server groups by the (module, function) pairs of the in-app frames. A minimal-API app
+        // declares every handler as a lambda of one method, so each lambda needs its own name.
+        var groupingKeys = new Dictionary<string, string>();
+        var throwingFrames = new Dictionary<string, string?>();
+        foreach (var (route, handler) in Handlers.Map("captured"))
+        {
+            using var harness = new CaptureHarness();
+            Exception? caught = null;
+            try
+            {
+                await handler();
+            }
+            catch (InvalidOperationException ex)
+            {
+                caught = ex;
+            }
+
+            harness.Client.CaptureException(caught);
+
+            var frames = harness.Event().GetProperty("exception").GetProperty("values")[0]
+                .GetProperty("stacktrace").GetProperty("frames").EnumerateArray()
+                .Where(f => f.GetProperty("in_app").GetBoolean()
+                    && f.GetProperty("module").GetString() == typeof(Handlers).FullName)
+                .ToList();
+            throwingFrames[route] = frames[^1].GetProperty("function").GetString();
+            groupingKeys[route] = string.Join(" > ", frames.Select(f => f.GetProperty("function").GetString()));
+        }
+
+        Assert.Equal("Map { Local }", throwingFrames["/local"]);
+        foreach (var route in new[] { "/sync", "/capturing", "/async", "/lambda-in-local" })
+        {
+            Assert.Matches(@"^Map \{ <lambda_\d+> \}$", throwingFrames[route]);
+        }
+
+        Assert.Equal(5, groupingKeys.Count);
+        Assert.Equal(groupingKeys.Count, groupingKeys.Values.Distinct().Count());
+        Assert.Equal(throwingFrames.Count, throwingFrames.Values.Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData("<Main>b__0_3", "Main { <lambda_3> }")] // a lambda that captures nothing: <method>b__<method ordinal>_<lambda ordinal>
+    [InlineData("<Main>b__12", "Main { <lambda_12> }")] // a lambda in a closure class: <method>b__<lambda ordinal>
+    [InlineData("<<Main>$>b__0_7", "<Main>$ { <lambda_7> }")] // top-level statements
+    [InlineData("<Main>b__0#1_3#2", "Main { <lambda_3> }")] // edited by hot reload
+    [InlineData("<Main>g__Helper|0_1", "Main { Helper }")]
+    [InlineData("<.ctor>b__2_0", ".ctor { <lambda_0> }")]
+    [InlineData("<Main>b__", "Main { <lambda> }")] // no ordinal to read
+    [InlineData("Main", "Main")]
+    [InlineData("lambda_method29", "lambda_method29")]
+    public void Compiler_generated_method_names_become_source_names(string compilerName, string expected)
+    {
+        Assert.Equal(expected, StackFrames.SourceName(compilerName));
     }
 
     [Fact]
@@ -599,6 +652,31 @@ public class CaptureTests
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void Local() => throw new InvalidOperationException("from a local function");
+    }
+
+    /// <summary>Handlers declared the way a minimal-API app declares them: lambdas and local functions of one method.</summary>
+    private static class Handlers
+    {
+        public static Dictionary<string, Func<Task>> Map(string captured)
+        {
+            return new Dictionary<string, Func<Task>>
+            {
+                ["/sync"] = () => throw new InvalidOperationException("handler failed"),
+                ["/capturing"] = () => throw new InvalidOperationException("handler failed: " + captured),
+                ["/async"] = async () =>
+                {
+                    await Task.Yield();
+                    throw new InvalidOperationException("handler failed");
+                },
+                ["/local"] = Local,
+                ["/lambda-in-local"] = Nested(),
+            };
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static Task Local() => throw new InvalidOperationException("handler failed");
+
+            static Func<Task> Nested() => () => throw new InvalidOperationException("handler failed");
+        }
     }
 
     private static IEnumerable<object?> ThrowingSequence()

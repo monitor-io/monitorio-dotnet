@@ -35,6 +35,12 @@ All notable changes to this project are documented in this file.
   `ASPNETCORE_ENVIRONMENT` when one is set and `production` otherwise. Events of an application
   that sets none of these move from "no environment" to `production`, which changes how they
   are filtered and counted per environment. Set `Environment` to choose another name.
+- A stack frame of a lambda is named `Method { <lambda_N> }` (it was `Method { <lambda> }`), where
+  `N` is the number the compiler gives the lambda within its method. Cronitor groups errors by
+  the module and function of the in-app frames, so with one name for every lambda the errors of
+  all minimal-API handlers of one exception type landed in one group. Errors thrown in a lambda
+  start a new group once after the upgrade. Adding or removing a lambda in a method renumbers
+  the lambdas after it in that method.
 - An error event over 200 KB of JSON is trimmed until it fits (it was 900 KB). The server answers
   200 for a larger event but does not keep it: the event has to fit one 240 KiB queue message
   after gzip and base64, and at most 256 KiB of it are stored.
