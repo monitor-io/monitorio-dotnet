@@ -83,13 +83,10 @@ internal sealed class CronitorMiddleware
         var url = BuildUrl(context.Request.Scheme, context.Request.Host, displayPath);
         var rawQuery = context.Request.QueryString.Value;
 
-        BufferedBody? bufferedBody = null;
-        if (_options.CaptureRequestBody)
-        {
-            bufferedBody = await TryBufferBodyAsync(context).ConfigureAwait(false);
-        }
+        var originalBody = context.Request.Body;
+        var observedBody = _options.CaptureRequestBody ? TryObserveBody(context) : null;
 
-        var state = new RequestScopeState(context, method, url, displayPath, pathBase, rawQuery, bufferedBody);
+        var state = new RequestScopeState(context, method, url, displayPath, pathBase, rawQuery, observedBody);
         var activeRequest = new ActiveRequest(context, skipped: false);
         var previousRequest = CurrentRequest.Value;
         CurrentRequest.Value = activeRequest;
@@ -139,6 +136,11 @@ internal sealed class CronitorMiddleware
                 && ReferenceEquals(context.Features.Get<IHttpRequestFeature>(), trackingFeature))
             {
                 context.Features.Set(originalRequestFeature);
+            }
+
+            if (observedBody is not null && ReferenceEquals(context.Request.Body, observedBody.Stream))
+            {
+                context.Request.Body = originalBody;
             }
 
             activeRequest.Complete();
@@ -328,9 +330,9 @@ internal sealed class CronitorMiddleware
             request.Headers = headers;
         }
 
-        if (state.BufferedBody is { } body)
+        if (state.ObservedBody is { } body && body.Stream.Snapshot() is { } bytes)
         {
-            request.Data = RequestDataFilter.ParseAndFilterBody(body.Bytes, body.MediaType);
+            request.Data = RequestDataFilter.ParseAndFilterBody(bytes, body.MediaType);
         }
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -646,61 +648,35 @@ internal sealed class CronitorMiddleware
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
-    private static async Task<BufferedBody?> TryBufferBodyAsync(HttpContext context)
+    // Puts an observer in front of the request body. Nothing is read here: the observer copies
+    // what the application reads, so request size limits and upload errors stay the application's.
+    private static ObservedBody? TryObserveBody(HttpContext context)
     {
-        if (!RequestDataFilter.TryGetSupportedBodyMediaType(context.Request.ContentType, out var mediaType)
-            || mediaType is null)
-        {
-            return null;
-        }
-
-        var contentLength = context.Request.ContentLength;
-        if (!contentLength.HasValue
-            || contentLength.Value <= 0
-            || contentLength.Value > CronitorAspNetCoreOptions.MaxRequestBodyBytes)
-        {
-            return null;
-        }
-
         try
         {
-            context.Request.EnableBuffering();
-            var body = context.Request.Body;
-            var maxRead = CronitorAspNetCoreOptions.MaxRequestBodyBytes + 1;
-            var buffer = new byte[maxRead];
-            var totalRead = 0;
-
-            try
-            {
-                while (totalRead < maxRead)
-                {
-                    var read = await body.ReadAsync(
-                        buffer.AsMemory(totalRead, maxRead - totalRead),
-                        context.RequestAborted).ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-
-                    totalRead += read;
-                }
-            }
-            finally
-            {
-                if (body.CanSeek)
-                {
-                    body.Position = 0;
-                }
-            }
-
-            if (totalRead == 0 || totalRead > CronitorAspNetCoreOptions.MaxRequestBodyBytes)
+            if (!RequestDataFilter.TryGetSupportedBodyMediaType(context.Request.ContentType, out var mediaType)
+                || mediaType is null)
             {
                 return null;
             }
 
-            var exact = new byte[totalRead];
-            Buffer.BlockCopy(buffer, 0, exact, 0, totalRead);
-            return new BufferedBody(exact, mediaType);
+            var contentLength = context.Request.ContentLength;
+            if (!contentLength.HasValue
+                || contentLength.Value <= 0
+                || contentLength.Value > CronitorAspNetCoreOptions.MaxRequestBodyBytes)
+            {
+                return null;
+            }
+
+            var body = context.Request.Body;
+            if (body is null || !body.CanRead)
+            {
+                return null;
+            }
+
+            var observer = new RequestBodyObserver(body, (int)contentLength.Value);
+            context.Request.Body = observer;
+            return new ObservedBody(observer, mediaType);
         }
         catch (Exception)
         {
@@ -731,15 +707,15 @@ internal sealed class CronitorMiddleware
         return displayPath;
     }
 
-    private sealed class BufferedBody
+    private sealed class ObservedBody
     {
-        public BufferedBody(byte[] bytes, MediaTypeHeaderValue mediaType)
+        public ObservedBody(RequestBodyObserver stream, MediaTypeHeaderValue mediaType)
         {
-            Bytes = bytes;
+            Stream = stream;
             MediaType = mediaType;
         }
 
-        public byte[] Bytes { get; }
+        public RequestBodyObserver Stream { get; }
 
         public MediaTypeHeaderValue MediaType { get; }
     }
@@ -891,7 +867,7 @@ internal sealed class CronitorMiddleware
             string displayPath,
             string pathBase,
             string? rawQuery,
-            BufferedBody? bufferedBody)
+            ObservedBody? observedBody)
         {
             _context = context;
             Method = method;
@@ -899,7 +875,7 @@ internal sealed class CronitorMiddleware
             DisplayPath = displayPath;
             _pathBase = pathBase;
             RawQuery = rawQuery;
-            BufferedBody = bufferedBody;
+            ObservedBody = observedBody;
         }
 
         public HttpContext? Context => Volatile.Read(ref _context);
@@ -916,7 +892,7 @@ internal sealed class CronitorMiddleware
 
         public string? RawQuery { get; }
 
-        public BufferedBody? BufferedBody { get; }
+        public ObservedBody? ObservedBody { get; }
 
         public void RecordPathBase(string pathBase) => Volatile.Write(ref _pathBase, pathBase);
 

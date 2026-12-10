@@ -7,14 +7,19 @@ namespace Cronitor.AspNetCore;
 /// <summary>Configuration options for the Cronitor ASP.NET Core middleware.</summary>
 public sealed class CronitorAspNetCoreOptions
 {
-    /// <summary>Maximum request body size buffered when <see cref="CaptureRequestBody"/> is enabled (8 KB).</summary>
+    /// <summary>Maximum request body size attached when <see cref="CaptureRequestBody"/> is enabled (8 KB).</summary>
     public const int MaxRequestBodyBytes = 8 * 1024;
 
     /// <summary>
-    /// Whether to buffer and attach <c>application/json</c> and form request bodies (when
+    /// Whether to attach <c>application/json</c> and form request bodies (when
     /// <c>Content-Length</c> is known and up to 8 KB) to captured error events. Credential-like keys
     /// are replaced with <c>[Filtered]</c>. Defaults to <c>false</c>.
     /// </summary>
+    /// <remarks>
+    /// The SDK does not read the body. It copies the bytes while the application reads them, so
+    /// request size limits and the request stream behave as without the SDK. A body the
+    /// application did not read to its end is not attached.
+    /// </remarks>
     public bool CaptureRequestBody { get; set; }
 
     /// <summary>
