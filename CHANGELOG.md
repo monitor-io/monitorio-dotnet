@@ -40,6 +40,9 @@ All notable changes to this project are documented in this file.
   `LoggerSinkConfiguration.Cronitor(...)` with exception (`Serilog`, `handled: true`) and message
   event capture, `SourceContext` `logger`, structured `logentry` (`message`, `formatted`, `params`)
   and `extra` conversion, active-scope breadcrumbs, and SDK-category / re-entrancy suppression.
+  Absolute URLs in the message, template and property values lose their user, password and
+  fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
+  credential-like names).
 
 ### Changed
 
