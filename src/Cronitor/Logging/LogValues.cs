@@ -69,36 +69,36 @@ internal static class LogValues
             case string text:
                 return FilterText(text, sendDefaultPii);
             case List<object?> items:
-            {
-                List<object?>? result = null;
-                for (var i = 0; i < items.Count; i++)
                 {
-                    var filtered = Filter(items[i], sendDefaultPii);
-                    if (!ReferenceEquals(filtered, items[i]))
+                    List<object?>? result = null;
+                    for (var i = 0; i < items.Count; i++)
                     {
-                        result ??= new List<object?>(items);
-                        result[i] = filtered;
+                        var filtered = Filter(items[i], sendDefaultPii);
+                        if (!ReferenceEquals(filtered, items[i]))
+                        {
+                            result ??= new List<object?>(items);
+                            result[i] = filtered;
+                        }
                     }
-                }
 
-                return result ?? items;
-            }
+                    return result ?? items;
+                }
 
             case Dictionary<string, object?> map:
-            {
-                Dictionary<string, object?>? result = null;
-                foreach (var entry in map)
                 {
-                    var filtered = FilterNamed(entry.Key, entry.Value, sendDefaultPii);
-                    if (!ReferenceEquals(filtered, entry.Value))
+                    Dictionary<string, object?>? result = null;
+                    foreach (var entry in map)
                     {
-                        result ??= new Dictionary<string, object?>(map);
-                        result[entry.Key] = filtered;
+                        var filtered = FilterNamed(entry.Key, entry.Value, sendDefaultPii);
+                        if (!ReferenceEquals(filtered, entry.Value))
+                        {
+                            result ??= new Dictionary<string, object?>(map);
+                            result[entry.Key] = filtered;
+                        }
                     }
-                }
 
-                return result ?? map;
-            }
+                    return result ?? map;
+                }
 
             default:
                 return converted;
