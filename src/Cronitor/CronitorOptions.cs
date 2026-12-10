@@ -80,10 +80,10 @@ public sealed class CronitorOptions
     /// <c>/p/&lt;key&gt;/&lt;monitor&gt;</c> and error events to <c>/e</c> under this URL.
     /// <para>
     /// When a Cronitor host gives no HTTP response (DNS, connection, TLS or timeout), the request
-    /// goes to the next host of the same region: pings to <c>https://ingest.monitor.io</c>,
-    /// <c>https://cronitor.link</c>, then <c>https://cronitor.io</c>, error events to the first
-    /// two, and in the EU both to <c>https://eu.ingest.monitor.io</c>, then
-    /// <c>https://eu.cronitor.link</c>. Each host is tried once, so a request waits at most
+    /// goes to the next host of the same region: <c>https://ingest.monitor.io</c>,
+    /// <c>https://cronitor.link</c>, then <c>https://monitor.io</c>, and in the EU
+    /// <c>https://eu.ingest.monitor.io</c>, then <c>https://eu.cronitor.link</c>. Pings and
+    /// error events use the same hosts. Each host is tried once, so a request waits at most
     /// <see cref="IngestTimeout"/> for each of them. A later host that answered is tried first
     /// for the next 5 minutes. Any other URL, such as a proxy, is used alone.
     /// </para>

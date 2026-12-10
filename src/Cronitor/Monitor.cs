@@ -72,7 +72,7 @@ public sealed class Monitor
         try
         {
             var query = CronitorClient.BuildQuery(BuildPingParameters(options ?? new PingOptions()));
-            var hosts = IngestHosts.Pings(_client.Options.IngestUrl);
+            var hosts = IngestHosts.For(_client.Options.IngestUrl, IngestEndpoint.BaseUrl(_client.Options.IngestUrl));
             using var response = await _client.Hosts.SendAsync(hosts, async host =>
             {
                 using var request = _client.Request(HttpMethod.Get, CronitorClient.PingUrl(host, pingKey!, Key) + query, pingKey, ApiVersion, authenticated: false);

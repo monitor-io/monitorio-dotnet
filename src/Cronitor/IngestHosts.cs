@@ -15,23 +15,23 @@ internal sealed class IngestHosts
 {
     public static readonly TimeSpan Memory = TimeSpan.FromMinutes(5);
 
-    // cronitor.io takes pings and no error events.
-    private static readonly string[] UsPings = { "https://ingest.monitor.io", "https://cronitor.link", "https://cronitor.io" };
-    private static readonly string[] UsEvents = { "https://ingest.monitor.io", "https://cronitor.link" };
+    private static readonly string[] Us = { "https://ingest.monitor.io", "https://cronitor.link", "https://monitor.io" };
     private static readonly string[] Eu = { "https://eu.ingest.monitor.io", "https://eu.cronitor.link" };
 
     private volatile Answer? _answered;
 
-    /// <summary>The base URLs a ping is tried on, in order.</summary>
-    public static string[] Pings(string? ingestUrl) =>
-        Region(ingestUrl, UsPings) ?? new[] { IngestEndpoint.BaseUrl(ingestUrl) };
-
     /// <summary>
-    /// The base URLs an error event is tried on, in order: <paramref name="custom"/> alone
-    /// when the ingest URL is not one of Cronitor's.
+    /// The base URLs a ping or an error event is tried on, in order: the hosts of a region for
+    /// one of Cronitor's ingest URLs, <paramref name="custom"/> alone for any other.
     /// </summary>
-    public static string[] Events(string? ingestUrl, string custom) =>
-        Region(ingestUrl, UsEvents) ?? new[] { custom };
+    public static string[] For(string? ingestUrl, string custom)
+    {
+        var url = IngestEndpoint.BaseUrl(ingestUrl);
+        bool Is(string host) => string.Equals(host, url, StringComparison.OrdinalIgnoreCase);
+
+        // The last US host is a fallback only: as an ingest URL it is used alone.
+        return Is(Us[0]) || Is(Us[1]) ? Us : Array.Exists(Eu, Is) ? Eu : new[] { custom };
+    }
 
     /// <summary>
     /// Sends one request to the first of <paramref name="hosts"/> that answers: the remembered
@@ -60,13 +60,6 @@ internal sealed class IngestHosts
             {
             }
         }
-    }
-
-    private static string[]? Region(string? ingestUrl, string[] us)
-    {
-        var url = IngestEndpoint.BaseUrl(ingestUrl);
-        bool Has(string[] hosts) => Array.Exists(hosts, host => string.Equals(host, url, StringComparison.OrdinalIgnoreCase));
-        return Has(UsEvents) ? us : Has(Eu) ? Eu : null;
     }
 
     private int Start(string[] hosts)

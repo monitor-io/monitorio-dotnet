@@ -14,21 +14,21 @@ public class IngestHostsTests
 
         Assert.False(await harness.Client.Monitor(Key).PingAsync(new PingOptions { State = PingState.Run }));
 
-        Assert.Equal(new[] { "ingest.monitor.io", "cronitor.link", "cronitor.io" }, harness.Http.Requests.Select(r => r.Uri.Host));
+        Assert.Equal(new[] { "ingest.monitor.io", "cronitor.link", "monitor.io" }, harness.Http.Requests.Select(r => r.Uri.Host));
         Assert.Single(harness.Http.Requests.Select(r => r.Uri.PathAndQuery).Distinct());
     }
 
     [Fact]
-    public void An_error_event_without_a_response_goes_to_the_second_host_and_never_to_cronitor_io()
+    public void An_error_event_without_a_response_goes_to_each_host_once_unchanged()
     {
         using var harness = new CaptureHarness();
-        harness.Http.Throw(Refused()).Throw(Refused());
+        harness.Http.Throw(Refused()).Throw(Refused()).Throw(Refused());
 
         harness.Client.CaptureMessage("hello");
 
         var envelopes = harness.Envelopes();
         Assert.Equal(
-            new[] { "https://ingest.monitor.io/e", "https://cronitor.link/e" },
+            new[] { "https://ingest.monitor.io/e", "https://cronitor.link/e", "https://monitor.io/e" },
             envelopes.Select(e => e.Request.Uri.AbsoluteUri));
         Assert.Single(envelopes.Select(e => Convert.ToBase64String(e.Request.Bytes!)).Distinct());
     }

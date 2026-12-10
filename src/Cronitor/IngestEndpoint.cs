@@ -67,7 +67,7 @@ internal static class IngestEndpoint
         var prefix = path.Length == 0 ? string.Empty : "/" + path;
         return new IngestCredentials(
             key,
-            IngestHosts.Events(ingestUrl, $"{uri.Scheme}://{authority}{prefix}"),
+            IngestHosts.For(ingestUrl, $"{uri.Scheme}://{authority}{prefix}"),
             $"{uri.Scheme}://{key}@{authority}{prefix}/1");
     }
 }

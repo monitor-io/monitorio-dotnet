@@ -11,11 +11,11 @@ All notable changes to this project are documented in this file.
   monitor's own `apiKey` still wins. Monitor sync and the REST API still need an `ApiKey`.
 - Host fallback for pings and error events. When a Cronitor ingest host gives no HTTP response
   (DNS, connection or TLS failure, or a timeout), the request goes at once to the next host of
-  the same region: pings to `https://ingest.monitor.io`, `https://cronitor.link`, then
-  `https://cronitor.io`, error events to the first two, and in the EU both to
-  `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`. A fallback host that
-  answered is tried first for the next 5 minutes. An `IngestUrl` that is not one of these hosts
-  is used alone.
+  the same region: `https://ingest.monitor.io`, `https://cronitor.link`, then
+  `https://monitor.io`, and in the EU `https://eu.ingest.monitor.io`, then
+  `https://eu.cronitor.link`. Pings and error events use the same hosts. A fallback host that
+  answered is tried first for the next 5 minutes. Any other `IngestUrl`, `https://monitor.io`
+  included, is used alone.
 
 ### Changed
 
