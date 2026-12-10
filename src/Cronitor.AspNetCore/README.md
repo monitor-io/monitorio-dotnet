@@ -31,6 +31,8 @@ The position of the middleware cannot be chosen: with `builder.UseCronitor(...)`
 
 Do not combine the core-only `services.AddCronitor()` with `app.UseCronitor()`. The middleware then runs where you put it, but the log rules for the ASP.NET Core categories are not installed. Those rules come only from `builder.UseCronitor(...)` and `AddCronitorAspNetCore()`. Without them, an exception that `UseExceptionHandler` handles is reported from the handler's log entry, with mechanism `ILogger` and `handled: true`.
 
+**Log and rethrow**: an exception is reported once, by whoever sees it first. If your code calls `logger.LogError(ex, ...)` and then rethrows, the event comes from the log entry: mechanism `ILogger`, `handled: true`, with the log message, although the request ends with a 500. The middleware then sees an exception that is already reported and sends nothing more. To get `handled: false`, rethrow without logging the exception, or log it below the event level (`MinimumEventLevel`, default `Error`).
+
 > **Note on host builder overloads**: Calling `UseCronitor(Action<CronitorOptions>)` on `IHostBuilder`, or calling `UseCronitor(...)` on an `IHostApplicationBuilder`-typed reference (for example in shared `ServiceDefaults` helpers), binds to the core `Cronitor.Sdk` overload and does not register the ASP.NET Core middleware. To include the ASP.NET Core middleware, use one of:
 > - `WebApplicationBuilder.UseCronitor(...)` (on a concrete `WebApplicationBuilder`)
 > - `webBuilder.UseCronitor(...)` inside `ConfigureWebHostDefaults(...)`

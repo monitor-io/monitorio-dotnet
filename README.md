@@ -407,6 +407,8 @@ app.Run();
 
 `IWebHostBuilder.UseCronitor(...)` (inside `ConfigureWebHostDefaults`), `IHostBuilder.UseCronitor(...)` (0-argument or 2-argument overloads), and `services.AddCronitorAspNetCore(...)` are available for classic hosting setups. Note that calling `UseCronitor(Action<CronitorOptions>)` on `IHostBuilder`, or calling `UseCronitor(...)` on an `IHostApplicationBuilder`-typed reference, binds to the core `Cronitor.Sdk` overload and does not add the middleware; call `WebApplicationBuilder.UseCronitor(...)`, `webBuilder.UseCronitor(...)` inside `ConfigureWebHostDefaults`, or `services.AddCronitorAspNetCore(...)` instead. The position of the middleware cannot be chosen: it is always first in the pipeline. Calling `app.UseCronitor()` alongside `UseCronitor()` or `AddCronitorAspNetCore()` moves nothing; it is deduplicated per request so scope, breadcrumbs, and exception capture run once. Do not combine the core-only `services.AddCronitor()` with `app.UseCronitor()`: the log rules for the ASP.NET Core categories are then missing, and an exception that `UseExceptionHandler` handles is reported from the handler's log entry as `ILogger`, `handled: true`.
 
+An exception is reported once, by whoever sees it first. If your code calls `logger.LogError(ex, ...)` and then rethrows, the one event comes from the log entry (mechanism `ILogger`, `handled: true`, with the log message), although the request ends with a 500. To get `handled: false`, rethrow without logging the exception, or log it below `MinimumEventLevel`.
+
 For every request, the middleware:
 
 - Isolates an `AsyncLocal` scope (`PushScope()`) so one request's user, tags, and breadcrumbs never leak into another.
