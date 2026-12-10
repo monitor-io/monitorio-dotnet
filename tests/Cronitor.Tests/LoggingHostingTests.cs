@@ -321,6 +321,44 @@ public class LoggingTests
     }
 
     [Fact]
+    public void IgnoredBreadcrumbCategoriesSkipBreadcrumbsButStillCaptureEvents()
+    {
+        using var harness = new CaptureHarness();
+        var options = new CronitorLoggingOptions();
+        options.IgnoreBreadcrumbCategory("Microsoft.AspNetCore.Hosting.Diagnostics");
+        options.IgnoreBreadcrumbCategory("Microsoft.AspNetCore.Server.Kestrel");
+
+        using var provider = new CronitorLoggerProvider(harness.Client, options);
+        using var factory = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(provider));
+
+        var hostingLogger = factory.CreateLogger("Microsoft.AspNetCore.Hosting.Diagnostics");
+        var kestrelLogger = factory.CreateLogger("Microsoft.AspNetCore.Server.Kestrel");
+        var kestrelSubLogger = factory.CreateLogger("Microsoft.AspNetCore.Server.Kestrel.Connections");
+        var otherKestrelLogger = factory.CreateLogger("Microsoft.AspNetCore.Server.KestrelCustom");
+
+        Assert.False(hostingLogger.IsEnabled(LogLevel.Information));
+        Assert.True(hostingLogger.IsEnabled(LogLevel.Error));
+        Assert.False(kestrelLogger.IsEnabled(LogLevel.Information));
+        Assert.True(kestrelSubLogger.IsEnabled(LogLevel.Error));
+        Assert.True(otherKestrelLogger.IsEnabled(LogLevel.Information));
+
+        hostingLogger.LogInformation("Request starting /alice?secret=123");
+        kestrelLogger.LogError("Kestrel connection failure");
+        kestrelSubLogger.LogError("Kestrel sub-category failure");
+        otherKestrelLogger.LogInformation("Allowed custom breadcrumb");
+        harness.Client.CaptureMessage("marker");
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(3, envelopes.Count);
+        Assert.Equal("Microsoft.AspNetCore.Server.Kestrel", envelopes[0].Event.GetProperty("logger").GetString());
+        Assert.Equal("Microsoft.AspNetCore.Server.Kestrel.Connections", envelopes[1].Event.GetProperty("logger").GetString());
+
+        var markerCrumbs = envelopes[2].Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        var crumb = Assert.Single(markerCrumbs);
+        Assert.Equal("Allowed custom breadcrumb", crumb.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public void BeginScopeSupportsStringDictionariesAndSurvivesThrowingScopes()
     {
         using var harness = new CaptureHarness();
@@ -392,6 +430,44 @@ public class LoggingTests
         Assert.NotNull(captured.Data);
         Assert.Equal(100, captured.Data!.Count);
         Assert.All(captured.Data.Values, v => Assert.Equal(EventBuilder.MaxValueLength, v.Length));
+    }
+
+    [Fact]
+    public void IgnoredCategoriesAndCategoryInterceptorsBypassDefaultEventsAndBreadcrumbs()
+    {
+        using var harness = new CaptureHarness();
+        var intercepted = new List<(LogLevel Level, EventId EventId, Exception? Exception)>();
+        var options = new CronitorLoggingOptions
+        {
+            MinimumEventLevel = LogLevel.Information,
+            MinimumBreadcrumbLevel = LogLevel.Information,
+        };
+        options.IgnoreCategory("Ignored.All");
+        options.IgnoreBreadcrumbCategory("Ignored.Crumbs");
+        options.AddCategoryInterceptor("Intercepted.Category", (_, level, eventId, ex) => intercepted.Add((level, eventId, ex)));
+
+        using var provider = new CronitorLoggerProvider(harness.Client, options);
+
+        var ignoredAll = provider.CreateLogger("Ignored.All.Sub");
+        Assert.False(ignoredAll.IsEnabled(LogLevel.Error));
+        ignoredAll.LogError(new InvalidOperationException("dropped"), "dropped");
+
+        var ignoredCrumbs = provider.CreateLogger("Ignored.Crumbs.Sub");
+        ignoredCrumbs.LogInformation("event-only");
+
+        var boom = new InvalidOperationException("intercepted");
+        var interceptedLogger = provider.CreateLogger("Intercepted.Category");
+        Assert.True(interceptedLogger.IsEnabled(LogLevel.Error));
+        interceptedLogger.LogError(new EventId(1, "UnhandledException"), boom, "intercepted");
+
+        var single = Assert.Single(intercepted);
+        Assert.Equal(LogLevel.Error, single.Level);
+        Assert.Equal("UnhandledException", single.EventId.Name);
+        Assert.Same(boom, single.Exception);
+
+        var ev = Assert.Single(harness.Envelopes()).Event;
+        Assert.Equal("Ignored.Crumbs.Sub", ev.GetProperty("logger").GetString());
+        Assert.False(ev.TryGetProperty("breadcrumbs", out _));
     }
 
     [Fact]

@@ -16,10 +16,11 @@ namespace Cronitor;
 public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalScope
 {
     private const string OriginalFormatKey = "{OriginalFormat}";
-    private const int MaxBreadcrumbDataEntries = 100;
+    internal const int MaxBreadcrumbDataEntries = 100;
 
     private readonly Func<CronitorClient>? _resolveClient;
     private readonly CronitorLoggingOptions _options;
+    private readonly CronitorLogCategoryRules _categoryRules;
     private readonly ConcurrentDictionary<string, ILogger> _loggers = new(StringComparer.Ordinal);
     private readonly LoggerExternalScopeProvider _fallbackScopeProvider = new();
 
@@ -29,9 +30,18 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
     /// <summary>Creates a provider forwarding log entries to <paramref name="client"/>.</summary>
     public CronitorLoggerProvider(CronitorClient client, CronitorLoggingOptions? options = null)
+        : this(client, options, categoryRules: null)
+    {
+    }
+
+    internal CronitorLoggerProvider(
+        CronitorClient client,
+        CronitorLoggingOptions? options,
+        CronitorLogCategoryRules? categoryRules)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _options = options ?? new CronitorLoggingOptions();
+        _categoryRules = categoryRules ?? new CronitorLogCategoryRules(_options);
     }
 
     /// <summary>
@@ -40,10 +50,14 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     /// of (for its logger, or through <c>IHttpClientFactory</c>), so it cannot be resolved
     /// while that factory is being built.
     /// </summary>
-    internal CronitorLoggerProvider(Func<CronitorClient> resolveClient, CronitorLoggingOptions options)
+    internal CronitorLoggerProvider(
+        Func<CronitorClient> resolveClient,
+        CronitorLoggingOptions options,
+        CronitorLogCategoryRules? categoryRules = null)
     {
         _resolveClient = resolveClient;
         _options = options;
+        _categoryRules = categoryRules ?? new CronitorLogCategoryRules(_options);
     }
 
     // No lock is held while the client is resolved: the container already makes it a singleton,
@@ -59,12 +73,19 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     /// <inheritdoc />
     public ILogger CreateLogger(string categoryName)
     {
-        if (IsIgnoredCategory(categoryName))
+        if (_categoryRules.IsIgnoredCategory(categoryName))
         {
             return NullLogger.Instance;
         }
 
-        return _loggers.GetOrAdd(categoryName ?? string.Empty, name => new CronitorLogger(this, name));
+        return _loggers.GetOrAdd(
+            categoryName ?? string.Empty,
+            name => new CronitorLogger(
+                this,
+                name,
+                _categoryRules.IsBreadcrumbIgnoredCategory(name),
+                _categoryRules.FindCategoryEventFilter(name),
+                _categoryRules.FindCategoryInterceptor(name)));
     }
 
     /// <inheritdoc />
@@ -85,10 +106,30 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         return client;
     }
 
-    private static bool IsIgnoredCategory(string? categoryName) =>
-        !string.IsNullOrEmpty(categoryName)
-        && (string.Equals(categoryName, "Cronitor", StringComparison.Ordinal)
-            || categoryName!.StartsWith("Cronitor.", StringComparison.Ordinal));
+    internal static bool IsSdkCategory(string? categoryName) =>
+        CronitorLogCategoryRules.IsSdkCategory(categoryName);
+
+    internal static string? FormatValue(object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (value is string text)
+        {
+            return text;
+        }
+
+        try
+        {
+            return Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     private sealed class CronitorLogger : ILogger
     {
@@ -100,12 +141,23 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
         private readonly CronitorLoggerProvider _provider;
         private readonly string _categoryName;
+        private readonly bool _ignoreBreadcrumbs;
+        private readonly Func<LogLevel, Exception?, bool>? _categoryEventFilter;
+        private readonly Action<CronitorClient, LogLevel, EventId, Exception?>? _categoryInterceptor;
         private readonly bool _isHostCategory;
 
-        public CronitorLogger(CronitorLoggerProvider provider, string categoryName)
+        public CronitorLogger(
+            CronitorLoggerProvider provider,
+            string categoryName,
+            bool ignoreBreadcrumbs,
+            Func<LogLevel, Exception?, bool>? categoryEventFilter,
+            Action<CronitorClient, LogLevel, EventId, Exception?>? categoryInterceptor)
         {
             _provider = provider;
             _categoryName = categoryName;
+            _ignoreBreadcrumbs = ignoreBreadcrumbs;
+            _categoryEventFilter = categoryEventFilter;
+            _categoryInterceptor = categoryInterceptor;
             _isHostCategory = string.Equals(categoryName, HostCategory, StringComparison.Ordinal);
         }
 
@@ -117,6 +169,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             if (_provider.IsDisposed || CronitorLoggingSuppression.IsSuppressed)
             {
                 return false;
+            }
+
+            if (_categoryInterceptor is not null)
+            {
+                return logLevel != LogLevel.None;
             }
 
             return ShouldCaptureEvent(logLevel) || ShouldAddBreadcrumb(logLevel);
@@ -134,7 +191,30 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 return;
             }
 
-            var captureEvent = ShouldCaptureEvent(logLevel);
+            if (_categoryInterceptor is not null)
+            {
+                if (logLevel == LogLevel.None)
+                {
+                    return;
+                }
+
+                CronitorLoggingSuppression.Enter();
+                try
+                {
+                    _categoryInterceptor(_provider.Client, logLevel, eventId, exception);
+                }
+                catch (Exception)
+                {
+                }
+                finally
+                {
+                    CronitorLoggingSuppression.Exit();
+                }
+
+                return;
+            }
+
+            var captureEvent = ShouldCaptureEvent(logLevel, exception);
             var addBreadcrumb = ShouldAddBreadcrumb(logLevel);
             if (!captureEvent && !addBreadcrumb)
             {
@@ -213,6 +293,16 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             return logLevel != LogLevel.None && minimum != LogLevel.None && logLevel >= minimum;
         }
 
+        private bool ShouldCaptureEvent(LogLevel logLevel, Exception? exception)
+        {
+            if (!ShouldCaptureEvent(logLevel))
+            {
+                return false;
+            }
+
+            return _categoryEventFilter is null || _categoryEventFilter(logLevel, exception);
+        }
+
         // An exception the application logs was caught by the application. This one was caught by
         // nobody: the host logs it because a BackgroundService let it escape.
         private bool IsBackgroundServiceCrash(EventId eventId) =>
@@ -220,6 +310,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
         private bool ShouldAddBreadcrumb(LogLevel logLevel)
         {
+            if (_ignoreBreadcrumbs)
+            {
+                return false;
+            }
+
             var minimum = _provider.Options.MinimumBreadcrumbLevel;
             return logLevel != LogLevel.None && minimum != LogLevel.None && logLevel >= minimum;
         }

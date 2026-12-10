@@ -369,6 +369,16 @@ public sealed partial class CronitorClient
         }
     }
 
+    internal void SuppressException(Exception exception)
+    {
+        if (exception is null)
+        {
+            return;
+        }
+
+        TryClaimExceptionChain(exception);
+    }
+
     private bool TryClaimExceptionChain(Exception exception)
     {
         var chain = CollectExceptionChain(exception);

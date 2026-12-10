@@ -52,6 +52,28 @@ All notable changes to this project are documented in this file.
   needs it, so a client you register with a factory that uses `ILogger<CronitorClient>` or
   `IHttpClientFactory` works together with `Logging.AddCronitor()`. The exception of a crashed
   `BackgroundService` is reported once, as unhandled (`handled: false`).
+- New `Cronitor.Sdk.AspNetCore` package (`Cronitor.AspNetCore`, `net8.0`, v2.1.0):
+  `IServiceCollection.AddCronitorAspNetCore(...)`, `IApplicationBuilder.UseCronitor()`,
+  `WebApplicationBuilder` / `IWebHostBuilder` / `IHostBuilder` `UseCronitor(...)` overloads,
+  `CronitorAspNetCoreOptions`, per-request isolated scopes, unhandled exception and
+  `IExceptionHandlerFeature` capture (`AspNetCore.UnhandledException`, `handled: false`),
+  route-pattern `transaction` and MVC `route.controller`/`route.action` tags, lazy claims-based
+  `user` (respecting `SendDefaultPii`), filtered request headers/query/cookies and opt-in 8 KB
+  JSON/form body capture, and request-start `http` breadcrumbs. The user and password of a URL
+  in a query value, a URL-valued header or a captured body value are `[Filtered]`. With
+  `SendDefaultPii = false` every query value is `[Filtered]` (names are kept) in `query_string`,
+  URL-valued headers and the `http` breadcrumb.
+- New `Cronitor.Sdk.Serilog` package (`Cronitor.Serilog` / `Serilog.WriteTo.Cronitor`,
+  `netstandard2.0` and `net8.0`, v2.1.0): `CronitorSink` (`ILogEventSink`) and
+  `LoggerSinkConfiguration.Cronitor(...)` with exception (`Serilog`, `handled: true`) and message
+  event capture, `SourceContext` `logger`, structured `logentry` (`message`, `formatted`, `params`)
+  and `extra` conversion, active-scope breadcrumbs, and SDK-category / re-entrancy suppression.
+  Absolute URLs in the message, template and property values lose their user, password and
+  fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
+  credential-like names). The value of a property, destructured member or dictionary key with a
+  credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
+  rendered message. With `SendDefaultPii` off, e-mail and IP addresses in log text and property
+  values are `[Filtered]`; the text of a logged exception is not changed.
 
 ### Changed
 

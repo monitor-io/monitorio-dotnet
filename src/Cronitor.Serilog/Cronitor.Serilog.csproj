@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <AssemblyName>Cronitor.Sdk.Serilog</AssemblyName>
+    <RootNamespace>Cronitor.Serilog</RootNamespace>
+    <PackageId>Cronitor.Sdk.Serilog</PackageId>
+    <Version>2.1.0</Version>
+    <Authors>Cronitor</Authors>
+    <Company>Cronitor</Company>
+    <Description>Official Cronitor Serilog sink: captures Serilog errors as Cronitor events and records log entries as scope breadcrumbs.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/cronitorio/cronitor-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/cronitorio/cronitor-dotnet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>cronitor;monitoring;serilog;logging;errors;telemetry</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="4.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Cronitor/Cronitor.csproj" />
+  </ItemGroup>
+
+  <Target Name="VerifyCorePackageVersion" BeforeTargets="GenerateNuspec;Pack">
+    <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)/../Cronitor/Cronitor.csproj" Query="/Project/PropertyGroup/Version/text()">
+      <Output TaskParameter="Result" PropertyName="_CorePackageVersion" />
+    </XmlPeek>
+    <Error Condition="'$(_CorePackageVersion)' == ''"
+           Text="Cannot pack $(PackageId) $(Version): could not read Version from src/Cronitor/Cronitor.csproj." />
+    <PropertyGroup>
+      <_CorePackageVersionBase>$(_CorePackageVersion.Split('-')[0].Split('+')[0])</_CorePackageVersionBase>
+      <_ThisPackageVersionBase>$(Version.Split('-')[0].Split('+')[0])</_ThisPackageVersionBase>
+      <_CoreVersionComparison>$([System.Version]::Parse('$(_CorePackageVersionBase)').CompareTo($([System.Version]::Parse('$(_ThisPackageVersionBase)'))))</_CoreVersionComparison>
+    </PropertyGroup>
+    <Error Condition="'$(_CoreVersionComparison)' &lt; '0'"
+           Text="Cannot pack $(PackageId) $(Version) against Cronitor.Sdk $(_CorePackageVersion) (from src/Cronitor/Cronitor.csproj). Update Cronitor.Sdk's Version to at least $(Version) before packing." />
+  </Target>
+
+</Project>

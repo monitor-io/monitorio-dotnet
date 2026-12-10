@@ -189,7 +189,8 @@ public sealed class CronitorScope
     private readonly Dictionary<string, string> _tags = new();
     private readonly Dictionary<string, object?> _contexts = new();
     private readonly Dictionary<string, object?> _extra = new();
-    private readonly Queue<CronitorBreadcrumb> _breadcrumbs = new();
+    private Queue<CronitorBreadcrumb> _breadcrumbs = new();
+    private readonly List<Action<CronitorScope>> _evaluators = new();
 
     private CronitorUser? _user;
     private CronitorRequest? _request;
@@ -548,38 +549,29 @@ public sealed class CronitorScope
             _contexts.Clear();
             _extra.Clear();
             _breadcrumbs.Clear();
+            _evaluators.Clear();
         }
     }
 
-    internal CronitorScope Clone()
+    internal void AddEvaluator(Action<CronitorScope> evaluator)
+    {
+        if (evaluator is null)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            _evaluators.Add(evaluator);
+        }
+    }
+
+    internal CronitorScope Clone(bool includeEvaluators = true)
     {
         var copy = new CronitorScope(_maxBreadcrumbs);
         lock (_lock)
         {
-            copy._user = _user?.Clone();
-            copy._request = _request?.Clone();
-            copy._transaction = _transaction;
-            copy._level = _level;
-            copy._fingerprint = _fingerprint is null ? null : (string[])_fingerprint.Clone();
-            foreach (var tag in _tags)
-            {
-                copy._tags[tag.Key] = tag.Value;
-            }
-
-            foreach (var context in _contexts)
-            {
-                copy._contexts[context.Key] = context.Value;
-            }
-
-            foreach (var extra in _extra)
-            {
-                copy._extra[extra.Key] = extra.Value;
-            }
-
-            foreach (var crumb in _breadcrumbs)
-            {
-                copy._breadcrumbs.Enqueue(crumb.Clone());
-            }
+            CopyFieldsLocked(copy, includeEvaluators);
         }
 
         return copy;
@@ -587,34 +579,98 @@ public sealed class CronitorScope
 
     internal ScopeSnapshot Snapshot()
     {
+        CronitorScope? evaluated = null;
+        List<Action<CronitorScope>>? evaluators = null;
+
         lock (_lock)
         {
-            var max = _maxBreadcrumbs();
-            var crumbs = new List<CronitorBreadcrumb>();
-            if (max > 0 && _breadcrumbs.Count > 0)
+            if (_evaluators.Count == 0)
             {
-                var skip = Math.Max(0, _breadcrumbs.Count - max);
-                var index = 0;
-                foreach (var crumb in _breadcrumbs)
-                {
-                    if (index++ >= skip)
-                    {
-                        crumbs.Add(crumb.Clone());
-                    }
-                }
+                return TakeSnapshotLocked();
             }
 
-            return new ScopeSnapshot(
-                _user?.Clone(),
-                _request?.Clone(),
-                _transaction,
-                _level,
-                _fingerprint is null ? null : (string[])_fingerprint.Clone(),
-                new Dictionary<string, string>(_tags),
-                new Dictionary<string, object?>(_contexts),
-                new Dictionary<string, object?>(_extra),
-                crumbs);
+            evaluators = new List<Action<CronitorScope>>(_evaluators);
+            evaluated = new CronitorScope(_maxBreadcrumbs);
+            CopyFieldsLocked(evaluated, includeEvaluators: false);
         }
+
+        for (var i = 0; i < evaluators.Count; i++)
+        {
+            try
+            {
+                evaluators[i](evaluated);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return evaluated.TakeSnapshotLocked();
+    }
+
+    private void CopyFieldsLocked(CronitorScope copy, bool includeEvaluators)
+    {
+        copy._user = _user?.Clone();
+        copy._request = _request?.Clone();
+        copy._transaction = _transaction;
+        copy._level = _level;
+        copy._fingerprint = _fingerprint is null ? null : (string[])_fingerprint.Clone();
+        foreach (var tag in _tags)
+        {
+            copy._tags[tag.Key] = tag.Value;
+        }
+
+        foreach (var context in _contexts)
+        {
+            copy._contexts[context.Key] = context.Value;
+        }
+
+        foreach (var extra in _extra)
+        {
+            copy._extra[extra.Key] = extra.Value;
+        }
+
+        // The breadcrumbs in the queue are this scope's private copies: AddBreadcrumb copies on the
+        // way in, and Breadcrumbs and the snapshot copy on the way out. Nothing changes one after
+        // it is stored, so the new scope shares them. Only the queue itself is new.
+        if (_breadcrumbs.Count > 0)
+        {
+            copy._breadcrumbs = new Queue<CronitorBreadcrumb>(_breadcrumbs);
+        }
+
+        if (includeEvaluators)
+        {
+            copy._evaluators.AddRange(_evaluators);
+        }
+    }
+
+    private ScopeSnapshot TakeSnapshotLocked()
+    {
+        var max = _maxBreadcrumbs();
+        var crumbs = new List<CronitorBreadcrumb>();
+        if (max > 0 && _breadcrumbs.Count > 0)
+        {
+            var skip = Math.Max(0, _breadcrumbs.Count - max);
+            var index = 0;
+            foreach (var crumb in _breadcrumbs)
+            {
+                if (index++ >= skip)
+                {
+                    crumbs.Add(crumb.Clone());
+                }
+            }
+        }
+
+        return new ScopeSnapshot(
+            _user?.Clone(),
+            _request?.Clone(),
+            _transaction,
+            _level,
+            _fingerprint is null ? null : (string[])_fingerprint.Clone(),
+            new Dictionary<string, string>(_tags),
+            new Dictionary<string, object?>(_contexts),
+            new Dictionary<string, object?>(_extra),
+            crumbs);
     }
 
     internal sealed class ScopeSnapshot
