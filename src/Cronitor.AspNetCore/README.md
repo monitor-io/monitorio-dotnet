@@ -27,7 +27,9 @@ app.Run();
 
 `builder.UseCronitor(...)` registers `CronitorClient`, `CronitorLoggerProvider`, shutdown flushing, and an `IStartupFilter` that places the Cronitor middleware first in the pipeline.
 
-For explicit middleware placement, call `app.UseCronitor()`. Calling `app.UseCronitor()` alongside `builder.UseCronitor(...)` or `AddCronitorAspNetCore()` is safe: execution is deduplicated per request so scope, breadcrumbs, and exception capture run once.
+The position of the middleware cannot be chosen: with `builder.UseCronitor(...)` or `AddCronitorAspNetCore()` it is always first in the pipeline. Calling `app.UseCronitor()` as well is safe but moves nothing: execution is deduplicated per request, so scope, breadcrumbs, and exception capture run once, at the front.
+
+Do not combine the core-only `services.AddCronitor()` with `app.UseCronitor()`. The middleware then runs where you put it, but the log rules for the ASP.NET Core categories are not installed. Those rules come only from `builder.UseCronitor(...)` and `AddCronitorAspNetCore()`. Without them, an exception that `UseExceptionHandler` handles is reported from the handler's log entry, with mechanism `ILogger` and `handled: true`.
 
 > **Note on host builder overloads**: Calling `UseCronitor(Action<CronitorOptions>)` on `IHostBuilder`, or calling `UseCronitor(...)` on an `IHostApplicationBuilder`-typed reference (for example in shared `ServiceDefaults` helpers), binds to the core `Cronitor.Sdk` overload and does not register the ASP.NET Core middleware. To include the ASP.NET Core middleware, use one of:
 > - `WebApplicationBuilder.UseCronitor(...)` (on a concrete `WebApplicationBuilder`)
