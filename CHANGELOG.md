@@ -27,8 +27,9 @@ All notable changes to this project are documented in this file.
   breadcrumbs, and `Logging:Cronitor:LogLevel` gives Cronitor more or less than other providers.
   A template parameter or scope value that is not a string, number, boolean, date or a collection
   of those is sent as its `ToString()` text; the properties of logged objects are never read.
-  Entries logged while an error event is being sent (by a logging handler of the `HttpClient`
-  given to the client) are ignored, so a failed send cannot produce another event.
+  Entries logged while an error event, a ping or a Monitor API call is being sent (by a logging
+  handler of the `HttpClient` given to the client) are ignored, so a failed send cannot produce
+  another event and the API key in a ping URL does not reach a breadcrumb.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush

@@ -332,6 +332,11 @@ public sealed partial class CronitorClient : IDisposable
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken cancellationToken)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        // A ping URL holds the API key. What the handlers of an application's HttpClient log
+        // about this request must not become a breadcrumb or an event. The mark ends with this
+        // method: the caller's flow does not see it.
+        CronitorLoggingSuppression.EnterSendFlow();
         cts.CancelAfter(timeout);
         try
         {

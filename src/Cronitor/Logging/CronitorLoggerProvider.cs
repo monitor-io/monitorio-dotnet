@@ -570,8 +570,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 }
 
 /// <summary>
-/// Keeps SDK log output, re-entrant captures and anything logged while an error event is being
-/// sent from triggering <see cref="CronitorLoggerProvider"/> captures or breadcrumbs.
+/// Keeps SDK log output, re-entrant captures and anything logged while an error event, a ping or a
+/// Monitor API call is being sent from triggering <see cref="CronitorLoggerProvider"/> captures or breadcrumbs.
 /// </summary>
 internal static class CronitorLoggingSuppression
 {
@@ -585,9 +585,10 @@ internal static class CronitorLoggingSuppression
     public static bool IsSuppressed => _depth > 0 || SendingEvents.Value;
 
     /// <summary>
-    /// Marks the current async flow as the one that sends error events. A handler of the
-    /// application's HttpClient that logs a failed send would otherwise turn every failure into
-    /// a new event, and every new event into another failed send.
+    /// Marks the current async flow as one that sends error events, a ping or a Monitor API
+    /// call. A handler of the application's HttpClient that logs a failed send would otherwise
+    /// turn every failure into a new event, and every new event into another failed send; and
+    /// the request line it logs for a ping holds the API key.
     /// </summary>
     public static void EnterSendFlow() => SendingEvents.Value = true;
 
