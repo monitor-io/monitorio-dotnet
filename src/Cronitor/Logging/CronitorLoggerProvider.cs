@@ -148,7 +148,12 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 var formatted = LogValues.FilterText(FormatMessage(state, exception, formatter), sendDefaultPii);
                 ExtractState(state, out var template, out var properties, out var paramValues);
                 template = LogValues.FilterText(template, sendDefaultPii);
-                FilterValues(properties, paramValues, sendDefaultPii);
+                if (FilterValues(properties, paramValues, sendDefaultPii) && template is not null && paramValues is not null)
+                {
+                    // The formatted text holds the value of a credential-like name. Render it
+                    // again from the filtered values; when that fails, send the template.
+                    formatted = LogValues.Render(template, paramValues) ?? template;
+                }
 
                 if (captureEvent)
                 {
@@ -171,20 +176,24 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         }
 
         // The values of the entry as they may leave the machine. properties and paramValues hold
-        // the same values in the same order.
-        private static void FilterValues(
+        // the same values in the same order. Returns whether the value of a credential-like name
+        // was filtered: the formatted text then holds it.
+        private static bool FilterValues(
             List<KeyValuePair<string, object?>>? properties,
             List<object?>? paramValues,
             bool sendDefaultPii)
         {
             if (properties is null)
             {
-                return;
+                return false;
             }
 
+            var sensitive = false;
             for (var i = 0; i < properties.Count; i++)
             {
-                var value = LogValues.Filter(properties[i].Value, sendDefaultPii);
+                var value = LogValues.FilterNamed(properties[i].Key, properties[i].Value, sendDefaultPii);
+                sensitive |= ReferenceEquals(value, SensitiveNames.Filtered) && properties[i].Value is not null
+                    && !ReferenceEquals(properties[i].Value, SensitiveNames.Filtered);
                 if (!ReferenceEquals(value, properties[i].Value))
                 {
                     properties[i] = new KeyValuePair<string, object?>(properties[i].Key, value);
@@ -194,6 +203,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                     }
                 }
             }
+
+            return sensitive;
         }
 
         private bool ShouldCaptureEvent(LogLevel logLevel)

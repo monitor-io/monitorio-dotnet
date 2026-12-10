@@ -75,6 +75,59 @@ public class LogPrivacyTests
         Assert.Equal("https://partner.example/cb?sig=[Filtered]", ev.GetProperty("extra").GetProperty("scope").GetProperty("Callback").GetString());
     }
 
+    [Fact]
+    public void AValueWithASensitiveNameIsFilteredInParamsExtraBreadcrumbDataAndTheFormattedText()
+    {
+        var fake = new FakeHttpMessageHandler();
+        using var http = new HttpClient(fake);
+        using var client = NewClient(http);
+        using var logging = LoggerFactory.Create(b => b.AddCronitor(client));
+        var logger = logging.CreateLogger("MyApp.Accounts");
+
+        logger.LogInformation("login {User} with {Password} after {Attempt,3} tries {{literal}}", "grace", "pw-crumb", 7);
+        logger.LogError("order {OrderId} failed for {Customer} pw {Password} key {ApiKey}", 42, "grace", "pw-event", "k-event");
+
+        var ev = Event(client, fake);
+        var logEntry = ev.GetProperty("logentry");
+        Assert.Equal("order 42 failed for grace pw [Filtered] key [Filtered]", logEntry.GetProperty("formatted").GetString());
+        Assert.Equal("order {OrderId} failed for {Customer} pw {Password} key {ApiKey}", logEntry.GetProperty("message").GetString());
+        Assert.Equal("[42,\"grace\",\"[Filtered]\",\"[Filtered]\"]", logEntry.GetProperty("params").GetRawText());
+        Assert.Equal("[Filtered]", ev.GetProperty("extra").GetProperty("Password").GetString());
+        Assert.Equal("[Filtered]", ev.GetProperty("extra").GetProperty("ApiKey").GetString());
+        Assert.Equal(42, ev.GetProperty("extra").GetProperty("OrderId").GetInt32());
+
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
+        Assert.Equal("login grace with [Filtered] after   7 tries {literal}", crumb.GetProperty("message").GetString());
+        Assert.Equal("[Filtered]", crumb.GetProperty("data").GetProperty("Password").GetString());
+        Assert.Equal("grace", crumb.GetProperty("data").GetProperty("User").GetString());
+        var raw = ev.GetRawText();
+        Assert.DoesNotContain("pw-", raw);
+        Assert.DoesNotContain("k-event", raw);
+    }
+
+    [Fact]
+    public void SensitiveNamesInsideDictionariesAndScopesAreFiltered()
+    {
+        var fake = new FakeHttpMessageHandler();
+        using var http = new HttpClient(fake);
+        using var client = NewClient(http);
+        using var logging = LoggerFactory.Create(b => b.AddCronitor(client));
+        var logger = logging.CreateLogger("MyApp.Accounts");
+
+        using (logger.BeginScope(new Dictionary<string, object?> { ["SessionId"] = "s-scope", ["Tenant"] = "acme" }))
+        {
+            logger.LogError("call failed with {Headers}", new Dictionary<string, string> { ["Authorization"] = "Bearer t-dict", ["Accept"] = "*/*" });
+        }
+
+        var ev = Event(client, fake);
+        var extra = ev.GetProperty("extra");
+        Assert.Equal("[Filtered]", extra.GetProperty("Headers").GetProperty("Authorization").GetString());
+        Assert.Equal("*/*", extra.GetProperty("Headers").GetProperty("Accept").GetString());
+        Assert.Equal("[Filtered]", extra.GetProperty("scope").GetProperty("SessionId").GetString());
+        Assert.Equal("acme", extra.GetProperty("scope").GetProperty("Tenant").GetString());
+        Assert.DoesNotContain("s-scope", ev.GetRawText());
+    }
+
     internal static CronitorClient NewClient(HttpClient http, Action<CronitorOptions>? configure = null)
     {
         var options = new CronitorOptions

@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
+using System.Text;
 
 namespace Cronitor;
 
@@ -87,7 +89,7 @@ internal static class LogValues
                 Dictionary<string, object?>? result = null;
                 foreach (var entry in map)
                 {
-                    var filtered = Filter(entry.Value, sendDefaultPii);
+                    var filtered = FilterNamed(entry.Key, entry.Value, sendDefaultPii);
                     if (!ReferenceEquals(filtered, entry.Value))
                     {
                         result ??= new Dictionary<string, object?>(map);
@@ -102,6 +104,77 @@ internal static class LogValues
                 return converted;
         }
     }
+
+    /// <summary>
+    /// <see cref="Filter"/> for a value stored under <paramref name="name"/>: a template
+    /// parameter, a scope value or a map entry. The value of a credential-like name
+    /// (<see cref="SensitiveNames.IsSensitive"/>) becomes <c>[Filtered]</c>.
+    /// </summary>
+    public static object? FilterNamed(string? name, object? converted, bool sendDefaultPii) =>
+        converted is not null && SensitiveNames.IsSensitive(name)
+            ? SensitiveNames.Filtered
+            : Filter(converted, sendDefaultPii);
+
+    /// <summary>
+    /// The message of a <c>Microsoft.Extensions.Logging</c> template with
+    /// <paramref name="values"/> in its holes, in order, formatted as the logging framework
+    /// formats them (invariant culture, <c>(null)</c>, list items joined with <c>", "</c>,
+    /// alignment and format after the name). Null when the template cannot be read.
+    /// </summary>
+    public static string? Render(string template, IReadOnlyList<object?> values)
+    {
+        try
+        {
+            var sb = new StringBuilder(template.Length);
+            var hole = 0;
+            var i = 0;
+            while (i < template.Length)
+            {
+                var ch = template[i];
+                if ((ch == '{' || ch == '}') && i + 1 < template.Length && template[i + 1] == ch)
+                {
+                    sb.Append(ch);
+                    i += 2;
+                    continue;
+                }
+
+                if (ch != '{')
+                {
+                    sb.Append(ch);
+                    i++;
+                    continue;
+                }
+
+                var close = template.IndexOf('}', i + 1);
+                if (close < 0 || hole >= values.Count)
+                {
+                    return null;
+                }
+
+                var colon = template.IndexOf(':', i + 1, close - i - 1);
+                var comma = template.IndexOf(',', i + 1, (colon < 0 ? close : colon) - i - 1);
+                var suffixStart = comma >= 0 ? comma : colon >= 0 ? colon : close;
+                var format = "{0" + template.Substring(suffixStart, close - suffixStart) + "}";
+                sb.Append(string.Format(CultureInfo.InvariantCulture, format, Display(values[hole])));
+                hole++;
+                i = close + 1;
+            }
+
+            return sb.ToString();
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static object Display(object? value) => value switch
+    {
+        null => "(null)",
+        string text => text,
+        IEnumerable items => string.Join(", ", items.Cast<object?>().Select(item => item ?? "(null)")),
+        _ => value,
+    };
 
     /// <summary>
     /// Log text as it may leave the machine: the URLs in it lose their user and password, and

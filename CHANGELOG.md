@@ -32,7 +32,9 @@ All notable changes to this project are documented in this file.
   another event and the API key in a ping URL does not reach a breadcrumb.
   Absolute URLs in log text, template parameters and scope values lose their user, password and
   fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
-  credential-like names).
+  credential-like names). The value of a template parameter, scope value or dictionary entry with a
+  credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
+  formatted message.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
