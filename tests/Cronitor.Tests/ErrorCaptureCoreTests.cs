@@ -197,35 +197,6 @@ public class ErrorCaptureCoreTests
     }
 
     [Fact]
-    public void Only_the_first_configured_client_installs_global_hooks_and_releases_them_on_dispose()
-    {
-        var noKey = new CronitorClient(new CronitorOptions { IngestKey = null, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
-        var disabled = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = false }, new FakeHttpMessageHandler());
-        var first = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
-        var second = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
-
-        try
-        {
-            Assert.False(noKey.OwnsGlobalHooks);
-            Assert.False(disabled.OwnsGlobalHooks);
-            Assert.True(first.OwnsGlobalHooks);
-            Assert.False(second.OwnsGlobalHooks);
-
-            first.Dispose();
-
-            using var third = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
-            Assert.True(third.OwnsGlobalHooks);
-        }
-        finally
-        {
-            second.Dispose();
-            first.Dispose();
-            disabled.Dispose();
-            noKey.Dispose();
-        }
-    }
-
-    [Fact]
     public void BeforeSend_can_drop_or_modify_events_and_a_throwing_callback_sends_unchanged_and_logs_once()
     {
         using var harness = new CaptureHarness(o =>
@@ -916,5 +887,38 @@ public class AutoDetectTests
         harness.Client.CaptureMessage("hello");
 
         Assert.Equal(expected, harness.Event().GetProperty("environment").GetString());
+    }
+}
+
+[Collection("env")]
+public class GlobalHookOwnershipTests
+{
+    [Fact]
+    public void Only_the_first_configured_client_installs_global_hooks_and_releases_them_on_dispose()
+    {
+        var noKey = new CronitorClient(new CronitorOptions { IngestKey = null, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
+        var disabled = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = false }, new FakeHttpMessageHandler());
+        var first = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
+        var second = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
+
+        try
+        {
+            Assert.False(noKey.OwnsGlobalHooks);
+            Assert.False(disabled.OwnsGlobalHooks);
+            Assert.True(first.OwnsGlobalHooks);
+            Assert.False(second.OwnsGlobalHooks);
+
+            first.Dispose();
+
+            using var third = new CronitorClient(new CronitorOptions { IngestKey = CaptureHarness.IngestKey, CaptureUnhandledExceptions = true }, new FakeHttpMessageHandler());
+            Assert.True(third.OwnsGlobalHooks);
+        }
+        finally
+        {
+            second.Dispose();
+            first.Dispose();
+            disabled.Dispose();
+            noKey.Dispose();
+        }
     }
 }
