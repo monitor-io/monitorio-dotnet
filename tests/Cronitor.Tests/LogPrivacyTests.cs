@@ -28,6 +28,53 @@ public class LogPrivacyTests
         Assert.DoesNotContain(ApiKey, ev.GetRawText());
     }
 
+    [Theory]
+    [InlineData(false, "https://[Filtered]@partner.example/orders?token=[Filtered]&page=[Filtered]")]
+    [InlineData(true, "https://[Filtered]@partner.example/orders?token=[Filtered]&page=2")]
+    public async Task OutboundUrlsInLogEntriesLoseTheirPasswordAndQueryValues(bool sendDefaultPii, string expected)
+    {
+        ILoggerFactory? factory = null;
+        var fake = new FakeHttpMessageHandler();
+        using var http = new HttpClient(new RequestLoggingHandler(() => factory) { InnerHandler = fake });
+        using var client = NewClient(http, o => o.SendDefaultPii = sendDefaultPii);
+        using var logging = factory = LoggerFactory.Create(b => b.AddCronitor(client));
+        var url = new Uri("https://svc:pw-1@partner.example/orders?token=t-1&page=2#section");
+
+        await http.GetAsync(url);
+        factory.CreateLogger("MyApp.Sync").LogError("Request to {Uri} failed", url);
+
+        var ev = Event(client, fake);
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
+        Assert.Equal("Sending HTTP request GET " + expected, crumb.GetProperty("message").GetString());
+        Assert.Equal(expected, crumb.GetProperty("data").GetProperty("Uri").GetString());
+        Assert.Equal("Request to " + expected + " failed", ev.GetProperty("logentry").GetProperty("formatted").GetString());
+        Assert.Equal("Request to {Uri} failed", ev.GetProperty("logentry").GetProperty("message").GetString());
+        Assert.Equal(expected, ev.GetProperty("logentry").GetProperty("params")[0].GetString());
+        Assert.Equal(expected, ev.GetProperty("extra").GetProperty("Uri").GetString());
+        var raw = ev.GetRawText();
+        Assert.DoesNotContain("pw-1", raw);
+        Assert.DoesNotContain("t-1", raw);
+        Assert.DoesNotContain("section", raw);
+    }
+
+    [Fact]
+    public void UrlsInScopeValuesAreFilteredToo()
+    {
+        var fake = new FakeHttpMessageHandler();
+        using var http = new HttpClient(fake);
+        using var client = NewClient(http);
+        using var logging = LoggerFactory.Create(b => b.AddCronitor(client));
+        var logger = logging.CreateLogger("MyApp.Sync");
+
+        using (logger.BeginScope(new Dictionary<string, object?> { ["Callback"] = "https://partner.example/cb?sig=s-1" }))
+        {
+            logger.LogError("sync failed");
+        }
+
+        var ev = Event(client, fake);
+        Assert.Equal("https://partner.example/cb?sig=[Filtered]", ev.GetProperty("extra").GetProperty("scope").GetProperty("Callback").GetString());
+    }
+
     internal static CronitorClient NewClient(HttpClient http, Action<CronitorOptions>? configure = null)
     {
         var options = new CronitorOptions

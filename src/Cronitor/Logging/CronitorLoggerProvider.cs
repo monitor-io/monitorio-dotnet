@@ -144,17 +144,20 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             CronitorLoggingSuppression.Enter();
             try
             {
-                var formatted = FormatMessage(state, exception, formatter);
+                var sendDefaultPii = _provider.Client.Options.SendDefaultPii;
+                var formatted = LogValues.FilterText(FormatMessage(state, exception, formatter), sendDefaultPii);
                 ExtractState(state, out var template, out var properties, out var paramValues);
+                template = LogValues.FilterText(template, sendDefaultPii);
+                FilterValues(properties, paramValues, sendDefaultPii);
 
                 if (captureEvent)
                 {
-                    CaptureEvent(logLevel, eventId, exception, formatted, template, properties, paramValues);
+                    CaptureEvent(logLevel, eventId, exception, formatted, template, properties, paramValues, sendDefaultPii);
                 }
 
                 if (addBreadcrumb)
                 {
-                    AddBreadcrumb(logLevel, formatted, template, exception, properties);
+                    AddBreadcrumb(logLevel, formatted, template, exception, properties, sendDefaultPii);
                 }
             }
             catch (Exception)
@@ -164,6 +167,32 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             finally
             {
                 CronitorLoggingSuppression.Exit();
+            }
+        }
+
+        // The values of the entry as they may leave the machine. properties and paramValues hold
+        // the same values in the same order.
+        private static void FilterValues(
+            List<KeyValuePair<string, object?>>? properties,
+            List<object?>? paramValues,
+            bool sendDefaultPii)
+        {
+            if (properties is null)
+            {
+                return;
+            }
+
+            for (var i = 0; i < properties.Count; i++)
+            {
+                var value = LogValues.Filter(properties[i].Value, sendDefaultPii);
+                if (!ReferenceEquals(value, properties[i].Value))
+                {
+                    properties[i] = new KeyValuePair<string, object?>(properties[i].Key, value);
+                    if (paramValues is not null && i < paramValues.Count)
+                    {
+                        paramValues[i] = value;
+                    }
+                }
             }
         }
 
@@ -191,7 +220,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             string? formatted,
             string? template,
             List<KeyValuePair<string, object?>>? properties,
-            List<object?>? paramValues)
+            List<object?>? paramValues,
+            bool sendDefaultPii)
         {
             if (exception is null
                 && (!_provider.Options.CaptureMessagesWithoutException
@@ -226,7 +256,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 }
             }
 
-            var scopeData = ReadScopeProperties();
+            var scopeData = LogValues.Filter(ReadScopeProperties(), sendDefaultPii) as Dictionary<string, object?>;
             if (scopeData is { Count: > 0 })
             {
                 extra ??= new Dictionary<string, object?>();
@@ -282,7 +312,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             string? formatted,
             string? template,
             Exception? exception,
-            List<KeyValuePair<string, object?>>? properties)
+            List<KeyValuePair<string, object?>>? properties,
+            bool sendDefaultPii)
         {
             Dictionary<string, string>? data = null;
             if (properties is { Count: > 0 })
@@ -313,7 +344,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 ? formatted!
                 : !string.IsNullOrEmpty(template)
                     ? template!
-                    : (exception?.Message ?? string.Empty);
+                    : (LogValues.FilterText(exception?.Message, sendDefaultPii) ?? string.Empty);
             if (message.Length == 0 && (data is null || data.Count == 0))
             {
                 return;

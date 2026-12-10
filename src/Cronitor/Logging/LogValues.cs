@@ -56,6 +56,61 @@ internal static class LogValues
         }
     }
 
+    /// <summary>
+    /// A converted value with the text it holds filtered by <see cref="FilterText"/>: a string,
+    /// and the strings in a list or a map. Returns the same instance when nothing changed.
+    /// </summary>
+    public static object? Filter(object? converted, bool sendDefaultPii)
+    {
+        switch (converted)
+        {
+            case string text:
+                return FilterText(text, sendDefaultPii);
+            case List<object?> items:
+            {
+                List<object?>? result = null;
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var filtered = Filter(items[i], sendDefaultPii);
+                    if (!ReferenceEquals(filtered, items[i]))
+                    {
+                        result ??= new List<object?>(items);
+                        result[i] = filtered;
+                    }
+                }
+
+                return result ?? items;
+            }
+
+            case Dictionary<string, object?> map:
+            {
+                Dictionary<string, object?>? result = null;
+                foreach (var entry in map)
+                {
+                    var filtered = Filter(entry.Value, sendDefaultPii);
+                    if (!ReferenceEquals(filtered, entry.Value))
+                    {
+                        result ??= new Dictionary<string, object?>(map);
+                        result[entry.Key] = filtered;
+                    }
+                }
+
+                return result ?? map;
+            }
+
+            default:
+                return converted;
+        }
+    }
+
+    /// <summary>
+    /// Log text as it may leave the machine: the URLs in it lose their user and password, and
+    /// their query values as <see cref="UrlFilter"/> says for <paramref name="sendDefaultPii"/>.
+    /// An <c>HttpClient</c> logs the URL of each request it sends.
+    /// </summary>
+    public static string? FilterText(string? text, bool sendDefaultPii) =>
+        text is null ? null : UrlFilter.FilterText(text, sendDefaultPii);
+
     private static bool IsSimple(object? value)
     {
         if (value is null or string or decimal or DateTime or DateTimeOffset or byte[] or Exception or Type)

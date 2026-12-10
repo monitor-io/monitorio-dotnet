@@ -30,6 +30,9 @@ All notable changes to this project are documented in this file.
   Entries logged while an error event, a ping or a Monitor API call is being sent (by a logging
   handler of the `HttpClient` given to the client) are ignored, so a failed send cannot produce
   another event and the API key in a ping URL does not reach a breadcrumb.
+  Absolute URLs in log text, template parameters and scope values lose their user, password and
+  fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
+  credential-like names).
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
