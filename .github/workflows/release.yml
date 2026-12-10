@@ -50,8 +50,11 @@ jobs:
             || { echo "Requested ${{ steps.version.outputs.version }} but csproj has ${version}"; exit 1; }
       - name: Run Tests
         run: dotnet test --configuration Release
+      # Writes out/*.nupkg and its symbol package out/*.snupkg; the push below sends both.
       - name: Pack
-        run: dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
+        run: >
+          dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
+          -p:ContinuousIntegrationBuild=true
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'
         run: |
