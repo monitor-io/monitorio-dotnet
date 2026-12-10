@@ -40,6 +40,23 @@ public class UrlValueFilterTests
     }
 
     [Fact]
+    public async Task AnyHeaderWhoseValueIsAUrlIsFilteredLikeTheReferer()
+    {
+        await using var app = await KestrelTestApp.StartAsync(configureCore: o => o.SendDefaultPii = true, configureApp: MapEndpoints);
+        using var message = new HttpRequestMessage(HttpMethod.Get, "/boom");
+        message.Headers.TryAddWithoutValidation("X-Callback", "https://cb:pw-3@hooks.example/h?token=t-1&ok=1");
+        message.Headers.TryAddWithoutValidation("X-Return-To", "https://app.example/back?code=c-1");
+        message.Headers.TryAddWithoutValidation("X-Plain", "token=kept-as-a-value");
+        using var response = await app.Http.SendAsync(message);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+        var headers = app.Harness.Event().GetProperty("request").GetProperty("headers");
+        Assert.Equal("https://[Filtered]@hooks.example/h?token=[Filtered]&ok=1", headers.GetProperty("X-Callback").GetString());
+        Assert.Equal("https://app.example/back?code=[Filtered]", headers.GetProperty("X-Return-To").GetString());
+        Assert.Equal("token=kept-as-a-value", headers.GetProperty("X-Plain").GetString());
+    }
+
+    [Fact]
     public async Task AUrlInsideACapturedBodyValueLosesItsPasswordAndItsCredentialQueryValues()
     {
         await using var app = await KestrelTestApp.StartAsync(

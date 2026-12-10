@@ -370,8 +370,9 @@ internal static class RequestDataFilter
             {
                 result[name] = FilteredValue;
             }
-            else if (IsUrlValuedHeaderName(name))
+            else if (IsUrlValuedHeaderName(name) || HoldsAbsoluteUrl(header.Value))
             {
+                // A URL header is known by its value too: X-Callback, X-Return-To, ...
                 result[name] = FilterUrlHeaderValues(header.Value);
             }
             else if (IsBaggageHeaderName(name))
@@ -875,6 +876,19 @@ internal static class RequestDataFilter
 
         sb.Append(text, last, text.Length - last);
         return sb.ToString();
+    }
+
+    private static bool HoldsAbsoluteUrl(StringValues values)
+    {
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (values[i]?.IndexOf("://", StringComparison.Ordinal) >= 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // A text value of a request body that holds a URL: the user and password and the values of
