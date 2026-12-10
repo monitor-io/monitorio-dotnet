@@ -3,7 +3,6 @@ using Cronitor;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
 
 namespace Microsoft.Extensions.Logging;
 
@@ -13,7 +12,10 @@ public static class CronitorLoggingBuilderExtensions
     /// <summary>
     /// Adds <see cref="CronitorLoggerProvider"/> using the singleton <see cref="CronitorClient"/>
     /// registered in dependency injection, registering the default client and flush hosted service
-    /// when none is registered.
+    /// when none is registered. The provider follows the log filters of the host: it adds no
+    /// filter rule of its own, so it sees an entry only when the configured minimum level of the
+    /// entry's category allows it. Use the <c>Logging:Cronitor:LogLevel</c> configuration section
+    /// or <c>AddFilter&lt;CronitorLoggerProvider&gt;</c> to give it more or less.
     /// </summary>
     public static ILoggingBuilder AddCronitor(
         this ILoggingBuilder builder,
@@ -67,7 +69,6 @@ public static class CronitorLoggingBuilderExtensions
 
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILoggerProvider, CronitorLoggerProvider>(CreateProvider));
-        AddDefaultFilter(services);
     }
 
     private static void ReplaceProviderRegistration(
@@ -82,12 +83,7 @@ public static class CronitorLoggingBuilderExtensions
 
         RemoveDescriptors(services, IsCronitorProvider);
         services.Add(ServiceDescriptor.Singleton<ILoggerProvider, CronitorLoggerProvider>(CreateProvider));
-        AddDefaultFilter(services);
     }
-
-    private static void AddDefaultFilter(IServiceCollection services) =>
-        services.TryAddEnumerable(
-            ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, CronitorDefaultLoggerFilterConfigureOptions>());
 
     private static void RemoveDescriptors(IServiceCollection services, Func<ServiceDescriptor, bool> predicate)
     {
@@ -114,9 +110,14 @@ public static class CronitorLoggingBuilderExtensions
             configurator.Configure(options);
         }
 
-        var client = services.GetRequiredService<CronitorClient>();
-        client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
-        return new CronitorLoggerProvider(client, options);
+        return new CronitorLoggerProvider(
+            () =>
+            {
+                var client = services.GetRequiredService<CronitorClient>();
+                client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
+                return client;
+            },
+            options);
     }
 
     private sealed class CronitorLoggingOptionsConfigurator
@@ -124,13 +125,5 @@ public static class CronitorLoggingBuilderExtensions
         public CronitorLoggingOptionsConfigurator(Action<CronitorLoggingOptions> configure) => Configure = configure;
 
         public Action<CronitorLoggingOptions> Configure { get; }
-    }
-
-    private sealed class CronitorDefaultLoggerFilterConfigureOptions : IConfigureOptions<LoggerFilterOptions>
-    {
-        private static readonly string ProviderName = typeof(CronitorLoggerProvider).FullName!;
-
-        public void Configure(LoggerFilterOptions options) =>
-            options.Rules.Insert(0, new LoggerFilterRule(ProviderName, categoryName: null, logLevel: LogLevel.Trace, filter: null));
     }
 }

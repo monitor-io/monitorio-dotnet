@@ -95,7 +95,10 @@ public sealed class CronitorOptions
     /// <summary>
     /// Whether to install process-wide handlers for <see cref="AppDomain.UnhandledException"/>
     /// and <see cref="System.Threading.Tasks.TaskScheduler.UnobservedTaskException"/> when an
-    /// <see cref="IngestKey"/> is configured. Defaults to <c>true</c>.
+    /// <see cref="IngestKey"/> is configured. Defaults to <c>true</c>. The client that holds
+    /// them also handles <see cref="AppDomain.FirstChanceException"/>, only to remember the
+    /// pushed scope an exception was thrown in, so that an event for a crash reported after
+    /// <c>await</c> left that scope still carries it.
     /// </summary>
     public bool CaptureUnhandledExceptions { get; set; } = true;
 
@@ -126,8 +129,11 @@ public sealed class CronitorOptions
     public IList<string> InAppExclude { get; set; } = new List<string>();
 
     /// <summary>
-    /// Whether integrations may attach potentially personally identifiable information such as
-    /// user details, IP addresses, request headers and cookies. Defaults to <c>false</c>.
+    /// Whether framework integrations may attach potentially personally identifiable information
+    /// on their own, such as user details, IP addresses, request headers and cookies. Defaults to
+    /// <c>false</c>. Nothing in this package reads it: the package never adds a user or an IP
+    /// address by itself, it sends the user and request you set on a scope as given whatever
+    /// this value is, and it always sends the machine name as <c>server_name</c>.
     /// </summary>
     public bool SendDefaultPii { get; set; }
 

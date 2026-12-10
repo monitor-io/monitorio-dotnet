@@ -20,15 +20,23 @@ jobs:
     runs-on: ubuntu-latest
     environment: CI
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          # The test project lists net8.0;net9.0;net10.0;net11.0: `dotnet test` needs the
+          # newest SDK to load it and every runtime to run it (see test.yml).
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+            11.0.x
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            version="${{ inputs.version }}"
+            version="${INPUT_VERSION}"
           else
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -42,8 +50,11 @@ jobs:
             || { echo "Requested ${{ steps.version.outputs.version }} but csproj has ${version}"; exit 1; }
       - name: Run Tests
         run: dotnet test --configuration Release
+      # Writes out/*.nupkg and its symbol package out/*.snupkg; the push below sends both.
       - name: Pack
-        run: dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
+        run: >
+          dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
+          -p:ContinuousIntegrationBuild=true
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'
         run: |
