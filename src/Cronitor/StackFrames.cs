@@ -277,7 +277,9 @@ internal static class StackFrames
             || name.Equals("System", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
             || name.Equals("Microsoft", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase));
+            || name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Serilog", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Serilog.", StringComparison.OrdinalIgnoreCase));
 
     private static void AddSourceContext(Dictionary<string, object?> frame, string? path, int line, Dictionary<string, string[]?> sources)
     {

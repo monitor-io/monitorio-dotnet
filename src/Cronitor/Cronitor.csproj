@@ -50,6 +50,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Cronitor.Sdk.AspNetCore" />
+    <InternalsVisibleTo Include="Cronitor.Sdk.Serilog" />
     <InternalsVisibleTo Include="Cronitor.Tests" />
   </ItemGroup>
 

@@ -11,6 +11,7 @@ In this guide:
 - [Error Tracking](#error-tracking)
 - [Logging and Hosting](#logging-and-hosting)
 - [ASP.NET Core](#aspnet-core)
+- [Serilog](#serilog)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Upgrading to 2.0](#upgrading-to-20)
@@ -435,6 +436,47 @@ For every request, the middleware:
 - `FilterRequest` (`Func<HttpContext, bool>?`): return `true` to skip Cronitor scoping, breadcrumbs, and unhandled exception capture for a request.
 - `ExceptionFilters` (`IList<Func<Exception, HttpContext, bool>>`, plus `AddExceptionFilter(...)` / `AddExceptionFilter<T>()`): return `true` to ignore an exception. By default ignores `BadHttpRequestException` and what a client that went away leaves behind: `OperationCanceledException` and `IOException` when `HttpContext.RequestAborted` is cancelled, and `ConnectionResetException` and `ConnectionAbortedException` always (a client that drops the connection during an upload is not an application error). What Kestrel itself logs at Error about such a connection, including the request body it could not drain after the reset, is not an event either.
 - `IncludeUserFromClaims` (`bool?`, default `null`): overrides whether `HttpContext.User` claims (and IP when `SendDefaultPii` is enabled) are attached; follows `CronitorOptions.SendDefaultPii` when `null`.
+
+## Serilog
+
+Install the companion package `Cronitor.Sdk.Serilog` (targets `netstandard2.0` and `net8.0`; `WriteTo.Cronitor(...)` is in the `Serilog` namespace and `CronitorSink` is in `Cronitor.Serilog`):
+
+```
+dotnet add package Cronitor.Sdk.Serilog
+```
+
+Wire the sink into `LoggerConfiguration` with `WriteTo.Cronitor(client)`:
+
+```csharp
+using Cronitor;
+using Serilog;
+
+var cronitor = new CronitorClient(new CronitorOptions { IngestKey = "<ingest key>" });
+
+using var logger = new LoggerConfiguration()
+    .WriteTo.Cronitor(cronitor)
+    .CreateLogger();
+
+logger.Information("Loading order {OrderId}", 1001); // recorded as a breadcrumb
+logger.Error(ex, "Order {OrderId} failed", 1001);  // captured as an error event
+```
+
+In Generic Host and ASP.NET Core apps that use Serilog, `UseSerilog()` replaces `Microsoft.Extensions.Logging` providers, so `AddCronitor()`'s `ILoggerProvider` is not invoked. Register Cronitor as usual (`UseCronitor` / `AddCronitor`) and attach the Serilog sink to the DI-managed `CronitorClient` with `AddSerilog`:
+
+```csharp
+builder.UseCronitor(options => options.IngestKey = "<ingest key>");
+
+builder.Services.AddSerilog((sp, lc) => lc
+    .WriteTo.Cronitor(sp.GetRequiredService<CronitorClient>()));
+```
+
+- Entries at or above `minimumEventLevel` (default `LogEventLevel.Error`) with an exception are captured as exception events (mechanism `Serilog`, `handled: true`); entries without an exception are captured as message events when `captureMessagesWithoutException` is `true` (default).
+- Events carry `logger` (`SourceContext`), `logentry` (`message` template, `formatted`, and template `params` converted to plain data), and non-template properties (excluding `SourceContext`) in `extra`.
+- Entries at or above `minimumBreadcrumbLevel` (default `LogEventLevel.Information`) are added as breadcrumbs on the active scope with `category` set to `SourceContext`.
+- SDK categories (`Cronitor` and `Cronitor.*`) and re-entrant log calls are ignored, `Emit` never throws, and disposing the sink does not dispose the `CronitorClient`.
+- Do not wrap `WriteTo.Cronitor(...)` in `Serilog.Sinks.Async` (`WriteTo.Async`) or any sink that emits from another thread: `CronitorClient` already sends events from a background queue and never blocks, and the sink relies on the logging thread's active scope and re-entrancy guard (scoped breadcrumbs and tags are taken from the emitting thread, and events written from a `BeforeSend` callback are only ignored on the calling thread). Do not log through the same logger at or above `minimumEventLevel` from inside `BeforeSend`.
+- With `Cronitor.Sdk.AspNetCore`, the completion line of `app.UseSerilogRequestLogging()` (`Serilog.AspNetCore.RequestLoggingMiddleware`) is a breadcrumb only. An unhandled request exception is reported once, by the Cronitor middleware (`AspNetCore.UnhandledException`, `handled: false`), and a 5xx status alone is not an event. This rule and the other ASP.NET Core log rules belong to the `CronitorClient` from the service provider; a sink on a client you create yourself does not have them.
+- Do not combine the sink with `writeToProviders: true`. `AddSerilog(..., writeToProviders: true)` also forwards every entry to the other logging providers, so `CronitorLoggerProvider` and the sink both see it. An exception is still reported once, but an error without an exception is sent twice and every breadcrumb is recorded twice. Use one of the two: keep `writeToProviders` at its default (`false`), or leave out `WriteTo.Cronitor(...)`.
 
 ## Configuring Monitors
 
