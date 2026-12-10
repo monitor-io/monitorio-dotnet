@@ -19,6 +19,11 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         "Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware";
     private const string DeveloperExceptionPageMiddlewareCategory =
         "Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware";
+
+    // The category of Serilog.AspNetCore's request logging (app.UseSerilogRequestLogging()).
+    private const string SerilogRequestLoggingCategory =
+        "Serilog.AspNetCore.RequestLoggingMiddleware";
+
     private const string HostingDiagnosticsCategory =
         "Microsoft.AspNetCore.Hosting.Diagnostics";
     private const string HostFilteringCategory =
@@ -69,6 +74,17 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             services,
             DeveloperExceptionPageMiddlewareCategory,
             CreateDeveloperPageInterceptor);
+
+        // Request logging writes one completion line per request: at Error with the exception
+        // when the request failed, and at Error for any 5xx response. It runs inside the Cronitor
+        // middleware and lets the exception continue. As an event that line would claim the
+        // exception as a handled log error before the middleware reports it as unhandled, and
+        // would turn every 5xx status into a message event. It stays a breadcrumb.
+        CronitorLoggingBuilderExtensions.AddCategoryEventFilter(
+            services,
+            SerilogRequestLoggingCategory,
+            static (_, _) => false);
+
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, CronitorAspNetCoreLogFilterSetup>());
         services.TryAddEnumerable(
