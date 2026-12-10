@@ -46,7 +46,7 @@ var invoiceCount = await cronitor.JobAsync("send-invoices", async () =>
 cronitor.Job("send-invoices", () => SendInvoices());
 ```
 
-The job wrapper sends `run` when your function starts and `complete` (with the stringified return value as the message and the elapsed `duration` metric) when it returns. Pass `new JobOptions { LogOutput = false }` to omit the return value, or `new JobOptions { Environment = "staging" }` to tag the events with an environment.
+The job wrapper sends `run` when your function starts and `complete` (with the stringified return value as the message and the elapsed `duration` metric) when it returns. Pass `new JobOptions { LogOutput = false }` to omit the return value, or `new JobOptions { Environment = "staging" }` to tag the events with an environment. A failed job sends `fail` with the exception message. Both messages travel in the ping URL, so the wrapper first replaces the secrets it recognises with `[Filtered]`: the token after `Bearer` or `Basic`, the user and password of a URL, and the value of `name=value` or `name: value` with a credential-like name. A `Message` you pass to `PingAsync` yourself is sent as given.
 
 With an ingest key configured, the exception that fails a job is also sent to [Error Tracking](#exceptions-inside-jobasync-and-job).
 

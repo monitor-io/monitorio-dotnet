@@ -59,6 +59,9 @@ All notable changes to this project are documented in this file.
 - `Exception.Data` in `mechanism.data` is filtered: the value of a key with a credential-like
   name becomes `[Filtered]` at any depth, text values are scrubbed like messages, and an object
   is sent as its `ToString()` text. Its public properties were sent before.
+- The `message` of the `fail` and `complete` pings of `JobAsync` / `Job` (the exception message
+  and the return value) is scrubbed like event text before it is put in the ping URL. A
+  `PingOptions.Message` set by the application is sent as given.
 
 ## 2.0.0
 
