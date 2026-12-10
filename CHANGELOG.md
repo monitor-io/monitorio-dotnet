@@ -49,6 +49,10 @@ All notable changes to this project are documented in this file.
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
   frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
 - Envelope trimming drops breadcrumbs and request data/cookies/headers before cutting stack frames.
+- Exception messages, captured messages and breadcrumb messages are scrubbed before an event is
+  queued: the token after `Bearer` or `Basic`, the user and password of a URL and the value of
+  `name=value` or `name: value` with a credential-like name become `[Filtered]`. The server
+  removed these already; now they do not leave the machine.
 
 ## 2.0.0
 
