@@ -32,7 +32,9 @@ All notable changes to this project are documented in this file.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
-  on host shutdown.
+  on host shutdown. The logger provider asks the container for the client when the first entry
+  needs it, so a client you register with a factory that uses `ILogger<CronitorClient>` or
+  `IHttpClientFactory` works together with `Logging.AddCronitor()`.
 
 ### Changed
 

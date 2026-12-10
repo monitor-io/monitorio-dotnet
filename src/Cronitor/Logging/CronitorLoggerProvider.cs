@@ -18,11 +18,12 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     private const string OriginalFormatKey = "{OriginalFormat}";
     private const int MaxBreadcrumbDataEntries = 100;
 
-    private readonly CronitorClient _client;
+    private readonly Func<CronitorClient>? _resolveClient;
     private readonly CronitorLoggingOptions _options;
     private readonly ConcurrentDictionary<string, ILogger> _loggers = new(StringComparer.Ordinal);
     private readonly LoggerExternalScopeProvider _fallbackScopeProvider = new();
 
+    private CronitorClient? _client;
     private IExternalScopeProvider? _scopeProvider;
     private int _disposed;
 
@@ -33,7 +34,21 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         _options = options ?? new CronitorLoggingOptions();
     }
 
-    internal CronitorClient Client => _client;
+    /// <summary>
+    /// Creates a provider that asks for its client when the first entry needs one. A client
+    /// built by dependency injection may itself need the logger factory this provider is part
+    /// of (for its logger, or through <c>IHttpClientFactory</c>), so it cannot be resolved
+    /// while that factory is being built.
+    /// </summary>
+    internal CronitorLoggerProvider(Func<CronitorClient> resolveClient, CronitorLoggingOptions options)
+    {
+        _resolveClient = resolveClient;
+        _options = options;
+    }
+
+    // No lock is held while the client is resolved: the container already makes it a singleton,
+    // and a second lock here could wait on a thread that waits on the container.
+    internal CronitorClient Client => Volatile.Read(ref _client) ?? ResolveClient();
 
     internal CronitorLoggingOptions Options => _options;
 
@@ -61,6 +76,13 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     {
         Interlocked.Exchange(ref _disposed, 1);
         _loggers.Clear();
+    }
+
+    private CronitorClient ResolveClient()
+    {
+        var client = _resolveClient!();
+        Volatile.Write(ref _client, client);
+        return client;
     }
 
     private static bool IsIgnoredCategory(string? categoryName) =>

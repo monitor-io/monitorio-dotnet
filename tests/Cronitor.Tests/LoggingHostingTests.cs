@@ -1021,6 +1021,54 @@ public class HostingTests
         Assert.True(total.Elapsed < TimeSpan.FromSeconds(3), $"host stop + dispose took {total.ElapsedMilliseconds}ms");
     }
 
+    [Fact]
+    public async Task AClientRegistrationThatNeedsTheLoggerFactoryBuildsAndCaptures()
+    {
+        var http = new FakeHttpMessageHandler();
+        var created = 0;
+        var services = new ServiceCollection();
+
+        // The client asks for a logger, the logger factory asks for the Cronitor provider, and
+        // the provider needs the client. IHttpClientFactory.CreateClient has the same shape.
+        services.AddSingleton(sp =>
+        {
+            created++;
+            return new CronitorClient(
+                new CronitorOptions
+                {
+                    ApiKey = CaptureHarness.ApiKey,
+                    IngestKey = CaptureHarness.IngestKey,
+                    CaptureUnhandledExceptions = false,
+                },
+                http,
+                sp.GetRequiredService<ILogger<CronitorClient>>());
+        });
+        services.AddLogging(b => b.SetMinimumLevel(LogLevel.Debug).AddCronitor());
+        using var provider = services.BuildServiceProvider();
+
+        // Resolved on another thread with a time limit: the cycle does not throw, it never returns.
+        var resolving = Task.Run(() => provider.GetRequiredService<ILoggerFactory>());
+        Assert.True(
+            ReferenceEquals(resolving, await Task.WhenAny(resolving, Task.Delay(TimeSpan.FromSeconds(20)))),
+            "building the logger factory did not finish");
+        var logger = (await resolving).CreateLogger("MyApp.Orders");
+        logger.LogDebug("below the breadcrumb level");
+        Assert.Equal(0, created); // the provider asks for the client when it first has something for it
+
+        logger.LogError(new InvalidOperationException("boom"), "Order {Id} failed", 7);
+        Assert.Equal(1, created);
+
+        var client = provider.GetRequiredService<CronitorClient>();
+        Assert.Same(client, provider.GetServices<ILoggerProvider>().OfType<CronitorLoggerProvider>().Single().Client);
+        Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(1, created);
+        lock (http.Requests)
+        {
+            var post = Assert.Single(http.Requests, r => r.Method == HttpMethod.Post);
+            Assert.Equal("Order {Id} failed", SentEnvelope.Parse(post).Event.GetProperty("logentry").GetProperty("message").GetString());
+        }
+    }
+
     private sealed class HungHttpServer : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);

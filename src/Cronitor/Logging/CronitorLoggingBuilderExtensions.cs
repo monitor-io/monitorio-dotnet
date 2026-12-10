@@ -110,9 +110,14 @@ public static class CronitorLoggingBuilderExtensions
             configurator.Configure(options);
         }
 
-        var client = services.GetRequiredService<CronitorClient>();
-        client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
-        return new CronitorLoggerProvider(client, options);
+        return new CronitorLoggerProvider(
+            () =>
+            {
+                var client = services.GetRequiredService<CronitorClient>();
+                client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
+                return client;
+            },
+            options);
     }
 
     private sealed class CronitorLoggingOptionsConfigurator
