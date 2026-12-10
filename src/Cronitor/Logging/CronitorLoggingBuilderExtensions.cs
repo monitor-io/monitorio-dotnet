@@ -231,6 +231,16 @@ public static class CronitorLoggingBuilderExtensions
     {
         var options = BuildOptions(services, includeConfigurators: true);
         var rules = new CronitorLogCategoryRules(options);
+
+        // A client the application registered itself gets the rules now: the Serilog sink reads
+        // them from the client, and a record can reach the sink before the provider first needs
+        // the client. A client the container builds gets them when it is built.
+        if (!rules.IsEmpty
+            && services.GetService<CronitorServiceCollectionExtensions.CronitorSuppliedClient>() is { } supplied)
+        {
+            supplied.Client.LogCategoryRules = rules;
+        }
+
         return new CronitorLoggerProvider(
             () =>
             {
