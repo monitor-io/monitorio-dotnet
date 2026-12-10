@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace Cronitor;
@@ -20,6 +21,9 @@ public sealed class CronitorOptions
 
     /// <summary>Default base URL of the Monitor API.</summary>
     public const string DefaultMonitorApiBaseUrl = "https://cronitor.io/api/monitors";
+
+    /// <summary>Default of <see cref="MaxBreadcrumbs"/>.</summary>
+    public const int DefaultMaxBreadcrumbs = 100;
 
     // The longest delay a CancellationTokenSource accepts on every target framework.
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
@@ -87,6 +91,51 @@ public sealed class CronitorOptions
     /// is sent without an <see cref="IngestKey"/>.
     /// </summary>
     public bool CaptureExceptions { get; set; } = true;
+
+    /// <summary>
+    /// Whether to install process-wide handlers for <see cref="AppDomain.UnhandledException"/>
+    /// and <see cref="System.Threading.Tasks.TaskScheduler.UnobservedTaskException"/> when an
+    /// <see cref="IngestKey"/> is configured. Defaults to <c>true</c>. The client that holds
+    /// them also handles <see cref="AppDomain.FirstChanceException"/>, only to remember the
+    /// pushed scope an exception was thrown in, so that an event for a crash reported after
+    /// <c>await</c> left that scope still carries it.
+    /// </summary>
+    public bool CaptureUnhandledExceptions { get; set; } = true;
+
+    /// <summary>Maximum number of breadcrumbs kept per scope. Defaults to 100.</summary>
+    public int MaxBreadcrumbs { get; set; } = DefaultMaxBreadcrumbs;
+
+    /// <summary>
+    /// Callback invoked before an error event is sent. Return the modified event to send it, or
+    /// <c>null</c> to drop it.
+    /// </summary>
+    public Func<CronitorEvent, CronitorEvent?>? BeforeSend { get; set; }
+
+    /// <summary>
+    /// Fraction of error events to send, from <c>0.0</c> to <c>1.0</c>. Defaults to <c>1.0</c>.
+    /// Values outside that range are ignored with a warning.
+    /// </summary>
+    public double SampleRate { get; set; } = 1.0;
+
+    /// <summary>
+    /// Namespace or type-name prefixes whose stack frames are always marked as in-app, overriding
+    /// framework-assembly detection and <see cref="InAppExclude"/>.
+    /// </summary>
+    public IList<string> InAppInclude { get; set; } = new List<string>();
+
+    /// <summary>
+    /// Namespace or type-name prefixes whose stack frames are marked as not in-app.
+    /// </summary>
+    public IList<string> InAppExclude { get; set; } = new List<string>();
+
+    /// <summary>
+    /// Whether framework integrations may attach potentially personally identifiable information
+    /// on their own, such as user details, IP addresses, request headers and cookies. Defaults to
+    /// <c>false</c>. Nothing in this package reads it: the package never adds a user or an IP
+    /// address by itself, it sends the user and request you set on a scope as given whatever
+    /// this value is, and it always sends the machine name as <c>server_name</c>.
+    /// </summary>
+    public bool SendDefaultPii { get; set; }
 
     /// <summary>Base URL for the Monitor API. Overridable so tests can target a local server.</summary>
     public string MonitorApiBaseUrl { get; set; } = DefaultMonitorApiBaseUrl;

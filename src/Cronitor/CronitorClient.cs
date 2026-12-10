@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -40,9 +41,19 @@ public sealed partial class CronitorClient : IDisposable
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>The most that is read of the body of an answer of the Monitor API.</summary>
+    internal const int MaxResponseBytes = 32 * 1024 * 1024;
+
+    /// <summary>The most that is read of the body of an error answer, for the exception message.</summary>
+    internal const int MaxErrorResponseBytes = 64 * 1024;
+
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly IngestTransport _transport;
+    private readonly CronitorScope _rootScope;
+    private readonly GlobalHooks? _globalHooks;
+    private string? _hostEnvironment;
+    private CronitorLogCategoryRules? _logCategoryRules;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
@@ -71,10 +82,47 @@ public sealed partial class CronitorClient : IDisposable
         _ownsHttp = ownsHttp;
         Options = options ?? new CronitorOptions();
         Logger = logger ?? NullLogger.Instance;
-        _transport = !ownsHttp ? new IngestTransport(Options, Logger, () => http, ownsHttp: false)
-            : handler is not null ? new IngestTransport(Options, Logger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
-            : new IngestTransport(Options, Logger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
+        SdkLogger = logger is null || ReferenceEquals(logger, NullLogger.Instance) ? NullLogger.Instance : new SuppressedLogger(logger);
+        _transport = !ownsHttp ? new IngestTransport(Options, SdkLogger, () => http, ownsHttp: false)
+            : handler is not null ? new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
+            : new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
+        _rootScope = new CronitorScope(() => Options.MaxBreadcrumbs);
+        _globalHooks = GlobalHooks.TryInstall(this);
     }
+
+    internal bool OwnsGlobalHooks => _globalHooks is not null;
+
+    internal string? HostEnvironment
+    {
+        get => Volatile.Read(ref _hostEnvironment);
+        set => Volatile.Write(ref _hostEnvironment, value);
+    }
+
+    internal void TrySetHostEnvironment(string? environmentName)
+    {
+        if (!string.IsNullOrEmpty(environmentName))
+        {
+            Interlocked.CompareExchange(ref _hostEnvironment, environmentName, null);
+        }
+    }
+
+    internal CronitorLogCategoryRules? LogCategoryRules
+    {
+        get => Volatile.Read(ref _logCategoryRules);
+        set => Volatile.Write(ref _logCategoryRules, value);
+    }
+
+    internal void TrySetLogCategoryRules(CronitorLogCategoryRules? rules)
+    {
+        if (rules is not null && !rules.IsEmpty)
+        {
+            Interlocked.CompareExchange(ref _logCategoryRules, rules, null);
+        }
+    }
+
+    internal void SkipExitFlush() => _transport.SkipExitFlush();
+
+    internal ILogger SdkLogger { get; }
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
     public CronitorOptions Options { get; }
@@ -263,6 +311,7 @@ public sealed partial class CronitorClient : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _globalHooks?.Dispose();
         _transport.Dispose();
         if (_ownsHttp)
         {
@@ -302,20 +351,114 @@ public sealed partial class CronitorClient : IDisposable
         return request;
     }
 
-    internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken cancellationToken)
+    /// <summary>
+    /// Sends a request and reads the response into memory, at most <see cref="MaxResponseBytes"/>
+    /// of it, so that a server that answers with an endless body cannot exhaust the memory of
+    /// the application. A larger answer fails the call; of an error answer only the first
+    /// <see cref="MaxErrorResponseBytes"/> are kept. With <paramref name="readBody"/> off the
+    /// body is not read at all. The timeout covers the request and the reading of the body.
+    /// </summary>
+    internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken cancellationToken, bool readBody = true)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        // A ping URL holds the API key. What the handlers of an application's HttpClient log
+        // about this request must not become a breadcrumb or an event. The mark ends with this
+        // method: the caller's flow does not see it.
+        CronitorLoggingSuppression.EnterSendFlow();
         cts.CancelAfter(timeout);
+        HttpResponseMessage? response = null;
         try
         {
-            return await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            await BufferBodyAsync(response, request.RequestUri?.Host, readBody, cts.Token).ConfigureAwait(false);
+            return response;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
         {
-            // Only the host is named: a ping URL holds the API key.
-            throw new HttpRequestException($"Request to {request.RequestUri?.Host} timed out after {timeout.TotalSeconds:0.##}s.");
+            // A body read that the timeout or the caller ended fails with whatever its stream
+            // throws once the response is disposed, not always with a cancellation.
+            var cancelled = ex is OperationCanceledException || (response is not null && cts.IsCancellationRequested);
+            response?.Dispose();
+            if (!cancelled)
+            {
+                throw;
+            }
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                // Only the host is named: a ping URL holds the API key.
+                throw new HttpRequestException($"Request to {request.RequestUri?.Host} timed out after {timeout.TotalSeconds:0.##}s.");
+            }
+
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException(cancellationToken);
         }
     }
+
+    private static async Task BufferBodyAsync(HttpResponseMessage response, string? host, bool readBody, CancellationToken cancellationToken)
+    {
+        var content = response.Content;
+        if (content is null)
+        {
+            return;
+        }
+
+        var success = response.IsSuccessStatusCode;
+        var limit = !readBody ? 0 : success ? MaxResponseBytes : MaxErrorResponseBytes;
+        var body = new MemoryStream();
+        if (limit > 0)
+        {
+            if (success && content.Headers.ContentLength > limit)
+            {
+                throw TooLarge(host);
+            }
+
+            // A read that does not watch the token ends when the response is disposed.
+            using (cancellationToken.Register(static state => ((HttpResponseMessage)state!).Dispose(), response))
+            using (var stream = await content.ReadAsStreamAsync().ConfigureAwait(false))
+            {
+                var chunk = new byte[16 * 1024];
+                int read;
+                while (body.Length < limit && (read = await stream.ReadAsync(chunk, 0, chunk.Length, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    var room = limit - (int)body.Length;
+                    if (read > room && success)
+                    {
+                        throw TooLarge(host);
+                    }
+
+                    body.Write(chunk, 0, Math.Min(read, room));
+                }
+
+                if (success && body.Length == limit && await stream.ReadAsync(chunk, 0, 1, cancellationToken).ConfigureAwait(false) > 0)
+                {
+                    throw TooLarge(host);
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        var buffered = new ByteArrayContent(body.ToArray());
+        foreach (var header in content.Headers)
+        {
+            if (!string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                buffered.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+        }
+
+        response.Content = buffered;
+        content.Dispose();
+    }
+
+    private static HttpRequestException TooLarge(string? host) =>
+        new($"The response from {host} is larger than {MaxResponseBytes} bytes.");
 
     internal static async Task<CronitorApiException> UnexpectedAsync(HttpResponseMessage response, string prefix)
     {

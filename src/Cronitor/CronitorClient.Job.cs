@@ -189,7 +189,7 @@ public sealed partial class CronitorClient
         catch (Exception ex)
         {
             // Only the exception type is logged: its text can hold the ping URL, and so the API key.
-            Logger.LogWarning(
+            SdkLogger.LogWarning(
                 "Cronitor could not send the {State} ping for monitor '{Key}': {Error}.",
                 ping.State?.ToWireValue(),
                 monitor.Key,
@@ -209,9 +209,9 @@ public sealed partial class CronitorClient
             return;
         }
 
-        if (!_captured.TryGetValue(exception, out _))
+        var binding = new CaptureOptions { Series = series };
+        using (EnterScopeAtThrow(exception))
         {
-            var binding = new CaptureOptions { Series = series };
             SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
         }
 
@@ -223,7 +223,14 @@ public sealed partial class CronitorClient
         try
         {
             var message = read(source);
-            if (message is null || message.Length <= MaxPingMessageLength)
+            if (message is null)
+            {
+                return null;
+            }
+
+            // The message is part of the ping URL, which proxies and access logs record.
+            message = TextScrubber.Scrub(message);
+            if (message.Length <= MaxPingMessageLength)
             {
                 return message;
             }

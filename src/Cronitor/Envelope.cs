@@ -8,8 +8,12 @@ namespace Cronitor;
 /// <summary>Encodes an event as the body of a request to the ingest host.</summary>
 internal static class Envelope
 {
-    /// <summary>The server drops an event item over 1 MB; a larger event is trimmed to this.</summary>
-    public const int MaxEventBytes = 900 * 1024;
+    /// <summary>
+    /// An event over this many bytes of JSON is trimmed. The server puts the gzipped,
+    /// base64-encoded event into one queue message of 240 KiB and drops what does not fit while
+    /// still answering 200, and it stores at most 256 KiB of an event.
+    /// </summary>
+    public const int MaxEventBytes = 200 * 1024;
 
     public const int TrimmedFrames = 20;
 
@@ -17,9 +21,11 @@ internal static class Envelope
 
     /// <summary>
     /// The event as JSON. An event over <see cref="MaxEventBytes"/> loses, until it fits: the
-    /// source context of every frame, then <c>extra</c>, then all but the last
-    /// <see cref="TrimmedFrames"/> frames of each exception. <c>extra._trimmed</c> says what was
-    /// dropped. The event passed in is changed.
+    /// source context of every frame, then <c>extra</c>, then <c>breadcrumbs</c>, then request
+    /// data/cookies/headers/env, then exception mechanism data, then <c>logentry.params</c>, then
+    /// custom contexts, then all contexts, then all but the last <see cref="TrimmedFrames"/>
+    /// frames of each exception. <c>extra._trimmed</c> says what was dropped. The event passed in
+    /// is changed.
     /// </summary>
     public static byte[] EventBytes(Dictionary<string, object?> built)
     {
@@ -94,6 +100,12 @@ internal static class Envelope
     {
         ("source context dropped", DropSourceContext),
         ("extra dropped", DropExtra),
+        ("breadcrumbs dropped", DropBreadcrumbs),
+        ("request details dropped", DropRequestDetails),
+        ("exception data dropped", DropExceptionData),
+        ("logentry params dropped", DropLogEntryParams),
+        ("custom contexts dropped", DropCustomContexts),
+        ("contexts dropped", DropContexts),
         ($"frames cut to the last {TrimmedFrames} per exception", KeepLastFrames),
     };
 
@@ -151,6 +163,99 @@ internal static class Envelope
         built["extra"] = new Dictionary<string, object?>();
         return true;
     }
+
+    private static bool DropBreadcrumbs(Dictionary<string, object?> built) =>
+        built.Remove("breadcrumbs");
+
+    private static bool DropRequestDetails(Dictionary<string, object?> built)
+    {
+        if (!built.TryGetValue("request", out var request) || request is not Dictionary<string, object?> map)
+        {
+            return false;
+        }
+
+        var dropped = false;
+        dropped |= map.Remove("data");
+        dropped |= map.Remove("cookies");
+        dropped |= map.Remove("headers");
+        dropped |= map.Remove("env");
+        if (map.Count == 0)
+        {
+            built.Remove("request");
+        }
+
+        return dropped;
+    }
+
+    private static bool DropExceptionData(Dictionary<string, object?> built)
+    {
+        var dropped = false;
+        if (built.TryGetValue("exception", out var exception)
+            && exception is Dictionary<string, object?> container
+            && container.TryGetValue("values", out var values)
+            && values is List<object?> list)
+        {
+            foreach (var value in list)
+            {
+                if (value is Dictionary<string, object?> entry
+                    && entry.TryGetValue("mechanism", out var mechanism)
+                    && mechanism is Dictionary<string, object?> mech)
+                {
+                    dropped |= mech.Remove("data");
+                }
+            }
+        }
+
+        return dropped;
+    }
+
+    private static bool DropLogEntryParams(Dictionary<string, object?> built)
+    {
+        if (!built.TryGetValue("logentry", out var logEntry) || logEntry is not Dictionary<string, object?> map)
+        {
+            return false;
+        }
+
+        return map.Remove("params");
+    }
+
+    private static bool DropCustomContexts(Dictionary<string, object?> built)
+    {
+        if (!built.TryGetValue("contexts", out var contexts) || contexts is not Dictionary<string, object?> map)
+        {
+            return false;
+        }
+
+        List<string>? toRemove = null;
+        foreach (var key in map.Keys)
+        {
+            if (key != "runtime" && key != "os" && key != "app")
+            {
+                toRemove ??= new List<string>();
+                toRemove.Add(key);
+            }
+        }
+
+        if (toRemove is null)
+        {
+            return false;
+        }
+
+        foreach (var key in toRemove)
+        {
+            map.Remove(key);
+        }
+
+        if (map.Count == 0)
+        {
+            built.Remove("contexts");
+        }
+
+        return true;
+    }
+
+    private static bool DropContexts(Dictionary<string, object?> built) =>
+        built.Remove("contexts");
 
     private static bool KeepLastFrames(Dictionary<string, object?> built)
     {

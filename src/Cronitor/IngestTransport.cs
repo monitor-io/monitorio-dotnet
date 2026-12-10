@@ -39,6 +39,7 @@ internal sealed class IngestTransport : IDisposable
     private long _dropped;
     private long _rateLimitedUntil;
     private int _disposed;
+    private int _skipExitFlush;
     private int _reportedMissingKey;
     private int _reportedInvalidKey;
     private bool _reportedRateLimit;
@@ -69,11 +70,24 @@ internal sealed class IngestTransport : IDisposable
     /// <summary>How long disposal and process exit wait for queued events.</summary>
     public TimeSpan ExitFlushTimeout { get; set; } = DefaultFlushTimeout;
 
+    /// <summary>Skips the synchronous exit flush on disposal.</summary>
+    public void SkipExitFlush() => Volatile.Write(ref _skipExitFlush, 1);
+
+    /// <summary>Returns valid credentials when the transport can accept events, or null otherwise.</summary>
+    public IngestCredentials? CheckCredentials() =>
+        Volatile.Read(ref _disposed) != 0 ? null : Credentials();
+
     /// <summary>Queues one event. Returns false when it was not queued.</summary>
     public bool Submit(Dictionary<string, object?> built, string eventId)
     {
-        var credentials = Credentials();
-        if (credentials is null || Volatile.Read(ref _disposed) != 0)
+        var credentials = CheckCredentials();
+        return credentials is not null && Submit(built, eventId, credentials);
+    }
+
+    /// <summary>Queues one event using already-validated credentials. Returns false when it was not queued.</summary>
+    public bool Submit(Dictionary<string, object?> built, string eventId, IngestCredentials credentials)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return false;
         }
@@ -85,7 +99,7 @@ internal sealed class IngestTransport : IDisposable
             var dropped = Interlocked.Increment(ref _dropped);
             if (dropped == 1 || dropped % 1000 == 0)
             {
-                _logger.LogWarning("The Cronitor error event queue is full; {Dropped} event(s) dropped so far.", dropped);
+                CronitorClient.SafeLog(() => _logger.LogWarning("The Cronitor error event queue is full; {Dropped} event(s) dropped so far.", dropped));
             }
 
             return false;
@@ -126,13 +140,16 @@ internal sealed class IngestTransport : IDisposable
             return;
         }
 
-        try
+        if (Volatile.Read(ref _skipExitFlush) == 0)
         {
-            Flush(ExitFlushTimeout);
-        }
-        catch (Exception)
-        {
-            // Disposal goes on without the queued events.
+            try
+            {
+                Flush(ExitFlushTimeout);
+            }
+            catch (Exception)
+            {
+                // Disposal goes on without the queued events.
+            }
         }
 
         lock (_startLock)
@@ -189,7 +206,7 @@ internal sealed class IngestTransport : IDisposable
         {
             if (Interlocked.Exchange(ref _reportedMissingKey, 1) == 0)
             {
-                _logger.LogError("No ingest key detected. Set CronitorOptions.IngestKey to capture exceptions and messages.");
+                CronitorClient.SafeLog(() => _logger.LogError("No ingest key detected. Set CronitorOptions.IngestKey to capture exceptions and messages."));
             }
 
             return null;
@@ -198,8 +215,8 @@ internal sealed class IngestTransport : IDisposable
         var credentials = IngestEndpoint.Credentials(_options.IngestKey, _options.IngestUrl);
         if (credentials is null && Interlocked.Exchange(ref _reportedInvalidKey, 1) == 0)
         {
-            _logger.LogError(
-                "CronitorOptions.IngestKey or CronitorOptions.IngestUrl is not valid. The ingest key is the bare key of an Error App, not a URL or a DSN.");
+            CronitorClient.SafeLog(() => _logger.LogError(
+                "CronitorOptions.IngestKey or CronitorOptions.IngestUrl is not valid. The ingest key is the bare key of an Error App, not a URL or a DSN."));
         }
 
         return credentials;
@@ -264,6 +281,7 @@ internal sealed class IngestTransport : IDisposable
 
     private async Task RunAsync()
     {
+        CronitorLoggingSuppression.EnterSendFlow();
         while (!_shutdown.IsCancellationRequested)
         {
             try
@@ -293,7 +311,7 @@ internal sealed class IngestTransport : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Cronitor could not send an error event: {Error}.", Describe(ex));
+                CronitorClient.SafeLog(() => _logger.LogWarning("Cronitor could not send an error event: {Error}.", Describe(ex)));
             }
         }
 
@@ -319,7 +337,7 @@ internal sealed class IngestTransport : IDisposable
             if (!_reportedRateLimit)
             {
                 _reportedRateLimit = true;
-                _logger.LogWarning("Cronitor is rate limited for {Seconds:0} more seconds; dropping error events until then.", left.TotalSeconds);
+                CronitorClient.SafeLog(() => _logger.LogWarning("Cronitor is rate limited for {Seconds:0} more seconds; dropping error events until then.", left.TotalSeconds));
             }
 
             return;
@@ -346,8 +364,8 @@ internal sealed class IngestTransport : IDisposable
             var status = (int)response.StatusCode;
             if (_redirectFollowed)
             {
-                _logger.LogError(
-                    "The HTTP pipeline given to CronitorClient followed a redirect of an error event. Error events are not sent until it stops following redirects (AllowAutoRedirect = false).");
+                CronitorClient.SafeLog(() => _logger.LogError(
+                    "The HTTP pipeline given to CronitorClient followed a redirect of an error event. Error events are not sent until it stops following redirects (AllowAutoRedirect = false)."));
             }
             else if (status >= 200 && status < 300)
             {
@@ -358,14 +376,14 @@ internal sealed class IngestTransport : IDisposable
                 var delay = RetryAfter(response.Headers);
                 Volatile.Write(ref _rateLimitedUntil, Stopwatch.GetTimestamp() + (long)(delay.TotalSeconds * Stopwatch.Frequency));
                 _reportedRateLimit = false;
-                _logger.LogWarning("Cronitor rate limited an error event (HTTP 429); not sending for {Seconds:0} seconds.", delay.TotalSeconds);
+                CronitorClient.SafeLog(() => _logger.LogWarning("Cronitor rate limited an error event (HTTP 429); not sending for {Seconds:0} seconds.", delay.TotalSeconds));
             }
             else if (status == 401 || status == 403)
             {
                 if (!_reportedRejectedKey)
                 {
                     _reportedRejectedKey = true;
-                    _logger.LogError("Cronitor rejected the ingest key (HTTP {Status}). Check CronitorOptions.IngestKey.", status);
+                    CronitorClient.SafeLog(() => _logger.LogError("Cronitor rejected the ingest key (HTTP {Status}). Check CronitorOptions.IngestKey.", status));
                 }
             }
             else
@@ -398,7 +416,11 @@ internal sealed class IngestTransport : IDisposable
             timeout.CancelAfter(_options.EffectiveIngestTimeout);
             try
             {
-                var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+                // Only the status and the headers are used. An HttpClient reads the whole body
+                // into memory unless it is told not to; a plain invoker never does.
+                var response = http is HttpClient client
+                    ? await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false)
+                    : await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
 
                 // A handler that follows a redirect points the request at the new address.
                 _redirectFollowed = request.RequestUri != target;
@@ -420,7 +442,7 @@ internal sealed class IngestTransport : IDisposable
         if (!_reportedSendFailure)
         {
             _reportedSendFailure = true;
-            _logger.LogWarning(message + " Further failures are not logged until a send succeeds.", target, detail);
+            CronitorClient.SafeLog(() => _logger.LogWarning(message + " Further failures are not logged until a send succeeds.", target, detail));
         }
     }
 

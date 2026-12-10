@@ -20,12 +20,23 @@ internal sealed class ExtraSanitizer
     public const int MaxStringLength = 4000;
     public const int MaxKeyLength = 256;
     public const int MaxTotalLength = 500_000;
+    public const int MaxExceptionDataLength = 64_000;
+    public const int MaxContextsLength = 100_000;
     public const string Cycle = "<cycle>";
     public const string Trimmed = "<trimmed>";
 
     private readonly HashSet<object> _open = new(ReferenceComparer.Instance);
+    private readonly bool _exceptionData;
     private int _values = MaxValues;
-    private int _length = MaxTotalLength;
+    private int _length;
+
+    private ExtraSanitizer(int maxTotalLength = MaxTotalLength, bool exceptionData = false)
+    {
+        _length = maxTotalLength;
+        _exceptionData = exceptionData;
+    }
+
+    private bool HasTextBudget => _length > 0;
 
     public static Dictionary<string, object?> Sanitize(IDictionary<string, object?>? extra)
     {
@@ -54,6 +65,218 @@ internal sealed class ExtraSanitizer
         }
 
         return result;
+    }
+
+    public static object? SanitizeValue(object? value) =>
+        value is null ? null : new ExtraSanitizer().Convert(value, 1);
+
+    public static List<object?> SanitizeList(IList<object?> source, int maxItems, int maxTotalLength = MaxTotalLength)
+    {
+        var result = new List<object?>();
+        var sanitizer = new ExtraSanitizer(maxTotalLength);
+        try
+        {
+            var count = 0;
+            foreach (var item in source)
+            {
+                if (count++ >= maxItems || !sanitizer.Take())
+                {
+                    break;
+                }
+
+                result.Add(sanitizer.Convert(item, 1));
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The string-keyed entries of <see cref="Exception.Data"/>. Nobody chose these values for
+    /// an error report, so less of them is sent than of <c>extra</c>: the value of a key that
+    /// <see cref="SensitiveNames"/> lists is replaced, at any depth; text passes through
+    /// <see cref="TextScrubber"/>; and an application object is sent as its
+    /// <see cref="object.ToString"/> text, its properties are not read.
+    /// </summary>
+    public static Dictionary<string, object?>? SanitizeExceptionData(IDictionary? data)
+    {
+        if (data is null)
+        {
+            return null;
+        }
+
+        var result = new Dictionary<string, object?>();
+        var sanitizer = new ExtraSanitizer(MaxExceptionDataLength, exceptionData: true);
+        try
+        {
+            foreach (DictionaryEntry entry in data)
+            {
+                if (entry.Key is not string key || string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                if (!sanitizer.HasTextBudget || !sanitizer.Take())
+                {
+                    break;
+                }
+
+                result[sanitizer.Key(key)] = sanitizer.Entry(key, entry.Value, 1);
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result.Count == 0 ? null : result;
+    }
+
+    public static Dictionary<string, object?> SanitizeContexts(IDictionary<string, object?>? contexts)
+    {
+        var result = new Dictionary<string, object?>();
+        if (contexts is null)
+        {
+            return result;
+        }
+
+        var sanitizer = new ExtraSanitizer(MaxContextsLength);
+        try
+        {
+            foreach (var pair in contexts)
+            {
+                if (string.IsNullOrEmpty(pair.Key) || pair.Value is null)
+                {
+                    continue;
+                }
+
+                if (!sanitizer.HasTextBudget || !sanitizer.Take())
+                {
+                    break;
+                }
+
+                var key = sanitizer.Key(pair.Key);
+                var sanitized = sanitizer.Convert(pair.Value, 1);
+                if (sanitized is Dictionary<string, object?> map)
+                {
+                    if (map.Count > 0)
+                    {
+                        result[key] = map;
+                    }
+                }
+                else if (sanitized is not null)
+                {
+                    result[key] = new Dictionary<string, object?> { ["value"] = sanitized };
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
+    public static Dictionary<string, object?> CloneMap(IDictionary<string, object?>? source, int maxTotalLength = MaxTotalLength)
+    {
+        var result = new Dictionary<string, object?>();
+        if (source is null)
+        {
+            return result;
+        }
+
+        var sanitizer = new ExtraSanitizer(maxTotalLength);
+        try
+        {
+            foreach (var pair in source)
+            {
+                if (!sanitizer.Take())
+                {
+                    break;
+                }
+
+                if (pair.Key is not null)
+                {
+                    result[pair.Key] = sanitizer.CloneEntry(pair.Value);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
+    public static object? CloneValue(object? value) =>
+        value is null ? null : new ExtraSanitizer().CloneEntry(value);
+
+    public static List<object?> CloneList(IList<object?> source, int maxTotalLength = MaxTotalLength)
+    {
+        var result = new List<object?>();
+        var sanitizer = new ExtraSanitizer(maxTotalLength);
+        try
+        {
+            foreach (var item in source)
+            {
+                if (!sanitizer.Take())
+                {
+                    break;
+                }
+
+                result.Add(sanitizer.CloneEntry(item));
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
+    private object? CloneEntry(object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (value is Dictionary<string, string> stringMap
+            && value.GetType() == typeof(Dictionary<string, string>)
+            && stringMap.Count <= MaxValues)
+        {
+            try
+            {
+                return new Dictionary<string, string>(stringMap);
+            }
+            catch (Exception)
+            {
+                // Fall through to general conversion if concurrent mutation occurred.
+            }
+        }
+
+        if (value is List<string> stringList
+            && value.GetType() == typeof(List<string>)
+            && stringList.Count <= MaxValues)
+        {
+            try
+            {
+                return new List<string>(stringList);
+            }
+            catch (Exception)
+            {
+                // Fall through to general conversion if concurrent mutation occurred.
+            }
+        }
+
+        return Convert(value, 1);
     }
 
     private static string Unreadable(Exception exception)
@@ -85,9 +308,20 @@ internal sealed class ExtraSanitizer
         }
     }
 
+    // The value stored under a key: of Exception.Data, a sensitive key hides its value.
+    private object? Entry(object? key, object? value, int depth) =>
+        _exceptionData && value is not null && key is string name && SensitiveNames.IsSensitive(name)
+            ? SensitiveNames.Filtered
+            : Convert(value, depth);
+
     private string Text(string? text, int limit = MaxStringLength)
     {
         text ??= string.Empty;
+        if (_exceptionData)
+        {
+            text = TextScrubber.Scrub(text);
+        }
+
         var length = Math.Min(Math.Min(text.Length, limit), _length);
         _length -= length;
         return length == text.Length ? text : text.Substring(0, length);
@@ -181,7 +415,7 @@ internal sealed class ExtraSanitizer
                     break;
                 }
 
-                result[Key(entry.Key)] = Convert(entry.Value, depth + 1);
+                result[Key(entry.Key)] = Entry(entry.Key, entry.Value, depth + 1);
             }
         }
         catch (Exception ex)
@@ -205,7 +439,7 @@ internal sealed class ExtraSanitizer
                     break;
                 }
 
-                result[Key(entry.Key)] = Convert(entry.Value, depth + 1);
+                result[Key(entry.Key)] = Entry(entry.Key, entry.Value, depth + 1);
             }
         }
         catch (Exception ex)
@@ -242,6 +476,11 @@ internal sealed class ExtraSanitizer
 
     private object? Properties(object value, Type type, int depth)
     {
+        if (_exceptionData)
+        {
+            return Text(value.ToString());
+        }
+
         var result = new Dictionary<string, object?>();
         foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {

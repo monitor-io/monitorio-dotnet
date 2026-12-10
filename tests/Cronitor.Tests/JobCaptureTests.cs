@@ -62,15 +62,19 @@ public class JobCaptureTests
     }
 
     [Fact]
-    public void Explicit_captures_of_the_same_exception_always_send()
+    public void Capturing_the_same_exception_twice_sends_it_once()
     {
         using var harness = new CaptureHarness();
         var ex = new InvalidOperationException("twice");
 
-        harness.Client.CaptureException(ex);
-        harness.Client.CaptureException(ex);
+        var first = harness.Client.CaptureException(ex);
+        var second = harness.Client.CaptureException(ex);
+        var viaMonitor = harness.Client.Monitor(Key).CaptureException(ex);
 
-        Assert.Equal(2, harness.Envelopes().Count);
+        Assert.NotNull(first);
+        Assert.Null(second);
+        Assert.Null(viaMonitor);
+        Assert.Single(harness.Envelopes());
     }
 
     [Fact]

@@ -9,6 +9,9 @@ In this guide:
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
 - [Error Tracking](#error-tracking)
+- [Logging and Hosting](#logging-and-hosting)
+- [ASP.NET Core](#aspnet-core)
+- [Serilog](#serilog)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Upgrading to 2.0](#upgrading-to-20)
@@ -46,7 +49,7 @@ var invoiceCount = await cronitor.JobAsync("send-invoices", async () =>
 cronitor.Job("send-invoices", () => SendInvoices());
 ```
 
-The job wrapper sends `run` when your function starts and `complete` (with the stringified return value as the message and the elapsed `duration` metric) when it returns. Pass `new JobOptions { LogOutput = false }` to omit the return value, or `new JobOptions { Environment = "staging" }` to tag the events with an environment.
+The job wrapper sends `run` when your function starts and `complete` (with the stringified return value as the message and the elapsed `duration` metric) when it returns. Pass `new JobOptions { LogOutput = false }` to omit the return value, or `new JobOptions { Environment = "staging" }` to tag the events with an environment. A failed job sends `fail` with the exception message. Both messages travel in the ping URL, so the wrapper first replaces the secrets it recognises with `[Filtered]`: the token after `Bearer` or `Basic`, the user and password of a URL, and the value of `name=value` or `name: value` with a credential-like name. A `Message` you pass to `PingAsync` yourself is sent as given.
 
 With an ingest key configured, the exception that fails a job is also sent to [Error Tracking](#exceptions-inside-jobasync-and-job).
 
@@ -162,7 +165,48 @@ monitor.CaptureException(ex);
 monitor.CaptureMessage("Import finished with warnings", new CaptureOptions { Level = CaptureLevel.Warning });
 ```
 
-`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. Local variables are never sent. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event is trimmed to stay under 1 MB.
+`CaptureException` and `CaptureMessage` return the event id, or `null` if nothing was queued (for example when `IngestKey` is not set, when the same exception instance or an exception it contains was already captured, when sampled out, or when dropped by `BeforeSend`). The default level is `Error` for exceptions and `Info` for messages. Events include the inner exceptions and the members of an `AggregateException` (oldest cause first, at most 10), stack frames with five lines of source context when the source file is readable, `runtime`, `os` and `app` contexts, the machine name, release and environment. An exception that was never thrown gets the stack of the `CaptureException` call. `Extra` values are sent as structured data: dictionaries, sequences and the public properties of plain objects, ten levels deep. `Fingerprint` sets custom grouping; omit it to use Cronitor's default grouping. Field sizes are capped (messages 4,000 characters, 50 tags), and an event over 200 KB of JSON is trimmed until it fits (dropping frame source context, `extra`, breadcrumbs, request details, exception data, `logentry` parameters, contexts, and finally older frames), because the server does not keep a larger event; `extra._trimmed` on the event names what was dropped.
+
+When `Release` and `Environment` are not set explicitly, error events auto-detect them: `Release` falls back to `CRONITOR_RELEASE` and then `<entry assembly name>@<version>` (from `AssemblyInformationalVersionAttribute` or the assembly version), and `Environment` falls back to `CRONITOR_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `ASPNETCORE_ENVIRONMENT` (with `Production`, `Staging` and `Development` lowercased), and finally `"production"`. Auto-detection applies to error events only; telemetry pings and `JobAsync` pings are unchanged.
+
+#### Scope, user and breadcrumbs
+
+Attach ambient context to events with `ConfigureScope`, `PushScope` (or `WithScope`), and the convenience helpers on `CronitorClient`. Without an active `PushScope`, changes apply to the client's thread-safe root scope; with `PushScope`, the scope is forked into an `AsyncLocal` so changes flow into `await`, `Task.Run` and child threads without leaking into other flows:
+
+```csharp
+cronitor.SetTag("service", "billing");
+
+using (cronitor.PushScope())
+{
+    cronitor.SetUser(new CronitorUser { Id = "42", Email = "ada@example.com" });
+    cronitor.SetContext("order", new { Id = 1001, Total = 49.95 });
+    cronitor.SetExtra("attempt", 2);
+    cronitor.AddBreadcrumb("Validating payment", category: "billing", level: BreadcrumbLevel.Info);
+
+    cronitor.ConfigureScope(scope =>
+    {
+        scope.Transaction = "POST /orders";
+        scope.Request = new CronitorRequest { Url = "https://api.example.com/orders", Method = "POST" };
+    });
+
+    cronitor.CaptureException(ex);
+}
+```
+
+Per-call `CaptureOptions` override values from the scope. `Monitor.CaptureException`, `Monitor.CaptureMessage` and `JobAsync` captures read the active scope as well. Breadcrumbs are stored in a ring buffer capped by `CronitorOptions.MaxBreadcrumbs` (default `100`).
+
+#### BeforeSend, sampling and unhandled exceptions
+
+- **`BeforeSend`**: set `CronitorOptions.BeforeSend` (`Func<CronitorEvent, CronitorEvent?>`) to inspect or edit events (level, message, logger, `LogEntry`, tags, extra, contexts, user, request, transaction, fingerprint, release, environment, breadcrumbs, and read the original `Exception`) across every capture path, or return `null` to drop the event. If the callback throws, a warning is logged once and the event is sent unchanged.
+- **`SampleRate`**: set `CronitorOptions.SampleRate` (`0.0` to `1.0`, default `1.0`) to sample events before `BeforeSend`. Values outside `0.0..1.0` are ignored with a warning.
+- **Unhandled exceptions**: when the client is constructed with an `IngestKey` and `CronitorOptions.CaptureUnhandledExceptions` (default `true`), it installs `AppDomain.CurrentDomain.UnhandledException` (captured as `fatal` with a synchronous flush of up to 2 seconds) and `TaskScheduler.UnobservedTaskException` (captured as `error`, without calling `SetObserved`; the event is the exception the task threw, not the `AggregateException` the runtime wraps it in, and a wrapper that holds several sends one event for each, at most 10). Whether the hooks are installed is decided when the client is constructed from `IngestKey` and `CaptureUnhandledExceptions`. An event from these hooks, and the event `JobAsync` / `Job` send for the exception that fails a job, carries the scope that was active where the exception was thrown, also when `await` has left that `PushScope` by the time the crash is reported (as in `async Task Main`). For this the client that holds the hooks also handles `AppDomain.CurrentDomain.FirstChanceException`, where it only records the pushed scope of the throwing flow; it does nothing for an exception thrown outside a pushed scope. `CaptureException` calls you make yourself use the scope active at the call. Only one client per process holds the hooks; disposing it lets a later client install them. Keep that client alive until the process ends: a client declared with `using` in an `async Main` is disposed while the exception unwinds, before the hook runs.
+- **In-app frames**: runtime and framework assemblies (`System.Private.CoreLib`, `mscorlib`, `netstandard`, `System`, `System.*`, `Microsoft.*`) are marked `in_app: false`. Use `CronitorOptions.InAppInclude` and `InAppExclude` (namespace or type-name prefixes) to override this.
+- **`SendDefaultPii`**: `CronitorOptions.SendDefaultPii` (default `false`) tells framework integrations whether they may attach user details, IP addresses, request headers and cookies on their own. Of this package only the logging integration reads it (see [`Microsoft.Extensions.Logging` (`ILogger`)](#microsoftextensionslogging-ilogger) for what it filters in log text). Whatever its value, the package adds no user and no IP address by itself, sends the user and request you set on a scope (`SetUser`, `CronitorScope.Request`) as given, and always sends the machine name as `server_name`. `BeforeSend` can remove or change the user and the request of an event; the machine name cannot be switched off.
+- **Secrets in text**: before an event is queued, each exception message, the message and every breadcrumb message pass through a scrubber that replaces three shapes with `[Filtered]`: the token after `Bearer` or `Basic`, the user and password of a URL (`https://user:password@host`), and the value of `name=value` or `name: value` when the name is credential-like (`password`, `token`, `secret`, `api_key`, `otp`, `pin` and the like). Your `ApiKey` is replaced as well, there and in breadcrumb data, because every ping URL holds it and URLs end up in exception messages and HTTP client logs. The scrubber runs after `BeforeSend`. It does not remove e-mail addresses, IP addresses or other personal data from text (the logging integration does that for log text while `SendDefaultPii` is off), and it does not look at tags, `extra` or contexts: those are sent as you set them.
+
+#### Local variables
+
+.NET cannot capture frame local variables in-process; attach context with `exception.Data["key"] = value` instead. String-keyed entries from each exception in the chain are sanitized and sent in that exception's `mechanism.data`. Less of `Exception.Data` is sent than of `extra`, because libraries fill it too: the value of a key with a credential-like name (`password`, `token`, `apiKey`, `dsn`, ...) is replaced with `[Filtered]`, also inside nested dictionaries; text passes through the scrubber for [secrets in text](#beforesend-sampling-and-unhandled-exceptions); and a value that is not a string, number, boolean, date, list or dictionary is sent as its `ToString()` text, so no property of your objects is read.
 
 Up to 1,000 events wait to be sent; more are dropped. Call `Flush` or `FlushAsync` to wait for queued events, for example before a process or a serverless handler ends. It waits at most the given time (2 seconds by default) and returns `false` if the events were not all sent by then. Disposing the client, and the end of the process, also wait up to 2 seconds.
 
@@ -183,7 +227,7 @@ cronitor.Options.CaptureExceptions = false;
 await cronitor.JobAsync("import-orders", ImportOrdersAsync, new JobOptions { CaptureExceptions = false });
 ```
 
-An exception is sent once: if your code already passed it to `CaptureException`, or an inner job captured it, it is not sent again when it leaves the job. The same exception passed to `CaptureException` twice is sent twice.
+An exception instance and the exceptions it contains (inner exceptions and `AggregateException` members) are captured at most once per client across manual captures, jobs and global hooks: capturing the same exception again, wrapping an already-captured exception, or letting it leave a job or reach a hook drops the duplicate and returns `null`.
 
 Exceptions and messages captured while a job runs are bound to its monitor and run series when you name no other monitor. `cronitor.CurrentJob` returns the running job. The binding is an `AsyncLocal`: it follows `await`, `Task.Run`, `Parallel` and threads started inside the job. It does not reach threads, timers or hosted services that were started before the job, nor work queued with `ExecutionContext.SuppressFlow` or `ThreadPool.UnsafeQueueUserWorkItem`. Pass `Monitor` and `Series` in `CaptureOptions` for captures made there.
 
@@ -222,6 +266,217 @@ var first = await group.EventAsync(events.GetProperty("data")[0].GetProperty("ev
 ```
 
 `ListErrorAppsAsync` and `ListErrorGroupsAsync` return one page (`Page`, `PageSize`, default 50 rows). Set `AutoPaginate = true` to fetch every page. The API returns at most 200 rows in a page, so a larger `PageSize` is sent as 200.
+
+## Logging and Hosting
+
+`Cronitor.Sdk` integrates directly with `Microsoft.Extensions.Logging`, dependency injection, and the .NET Generic Host; there is no separate Cronitor package to install. The integration is part of the core package, so the package depends on `Microsoft.Extensions.Logging` (the full package, which brings `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Options`) and on `Microsoft.Extensions.Configuration.Abstractions`, `Microsoft.Extensions.DependencyInjection.Abstractions` and `Microsoft.Extensions.Hosting.Abstractions`, all 8.x. Every application that references `Cronitor.Sdk` gets them, also one that only sends pings.
+
+### Worker Service and Generic Host
+
+Call `UseCronitor` on `IHostApplicationBuilder` (`Host.CreateApplicationBuilder`, `WebApplication.CreateBuilder`) or `IHostBuilder` (`Host.CreateDefaultBuilder`). It registers a singleton `CronitorClient`, wires up `CronitorLoggerProvider`, and registers an `IHostedService` that flushes queued events (up to 2 seconds) when the host stops. `Cronitor.Sdk` brings only `Microsoft.Extensions.Hosting.Abstractions`, so a console app (`Microsoft.NET.Sdk`, not `Microsoft.NET.Sdk.Worker` or `Microsoft.NET.Sdk.Web`) also needs the `Microsoft.Extensions.Hosting` package for `Host.CreateApplicationBuilder`:
+
+```sh
+dotnet add package Microsoft.Extensions.Hosting
+```
+
+```csharp
+using Cronitor;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+var builder = Host.CreateApplicationBuilder(args);
+
+// Reads the "Cronitor" section from configuration (appsettings.json) and CRONITOR_* env vars;
+// the callback overrides both.
+builder.UseCronitor(options =>
+{
+    options.IngestKey = "<ingest key>";
+});
+
+builder.Services.AddHostedService<OrderWorker>();
+
+using var host = builder.Build();
+await host.RunAsync();
+
+sealed class OrderWorker(ILogger<OrderWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        logger.LogInformation("Worker started"); // recorded as a breadcrumb
+        await ProcessOrdersAsync(stoppingToken);  // unhandled exceptions are captured and flushed on stop
+    }
+}
+```
+
+With `Host.CreateDefaultBuilder`:
+
+```csharp
+var host = Host.CreateDefaultBuilder(args)
+    .UseCronitor(options => options.IngestKey = "<ingest key>")
+    .Build();
+```
+
+You can also register services directly on an `IServiceCollection` with `services.AddCronitor(options => ...)` or `services.AddCronitor(existingClient)`. Calling `AddCronitor` more than once registers a single `CronitorClient`, logger provider, and flush hosted service; passing an explicit `CronitorClient` replaces any earlier client registration, and the host never disposes an app-supplied client.
+
+When `CronitorOptions.Environment` is not set explicitly, error events use `IHostEnvironment.EnvironmentName` (with `Production`, `Staging`, and `Development` lowercased, and custom names kept as-is) ahead of `DOTNET_ENVIRONMENT` / `ASPNETCORE_ENVIRONMENT`. For an app-supplied client (`services.AddCronitor(existingClient)`), this applies from host start. This does not set `CronitorOptions.Environment` and does not affect telemetry pings.
+
+### Configuration via `appsettings.json`
+
+For a DI-built client, options are applied in order: `CRONITOR_*` environment variables, then the `"Cronitor"` section of `IConfiguration`, then the `configure` callback:
+
+```json
+{
+  "Cronitor": {
+    "ApiKey": "apiKey123",
+    "ApiVersion": "2020-10-01",
+    "Environment": "production",
+    "IngestKey": "<ingest key>",
+    "IngestUrl": "https://cronitor.link",
+    "Release": "2.4.1",
+    "SampleRate": 1.0,
+    "SendDefaultPii": false,
+    "MaxBreadcrumbs": 100,
+    "CaptureUnhandledExceptions": true,
+    "CaptureExceptions": true
+  }
+}
+```
+
+### `Microsoft.Extensions.Logging` (`ILogger`)
+
+`CronitorLoggerProvider` turns `ILogger` calls into breadcrumbs and error events:
+
+- Entries at or above `MinimumEventLevel` (default `LogLevel.Error`) with an exception are captured as exception events (mechanism `ILogger`, `handled: true`; `handled: false` for the exception of a crashed `BackgroundService`, which the host logs because nothing caught it); entries without an exception are captured as message events when `CaptureMessagesWithoutException` is `true` (default).
+- Events carry `logger` (category name) and `logentry` (`CronitorEvent.LogEntry`) with the message template (`{OriginalFormat}`), formatted text, and template parameters so events group by template; `BeforeSend` can inspect, edit, or clear `LogEntry`. Structured values and key-value `BeginScope` entries are attached under `extra`, and non-zero `EventId` values are attached as `event_id` / `event_name` tags. A template parameter or scope value that is a string, number, boolean, date, or a collection of those is sent as it is; any other object is sent as its `ToString()` text, the text the log line itself shows. The properties of your objects are never read, so a field that is not in the log line is not in the event.
+- Entries at or above `MinimumBreadcrumbLevel` (default `LogLevel.Information`) are added as breadcrumbs on the active scope.
+- The provider follows the host's log filters and adds no rule of its own. An entry reaches it only when the minimum level configured for the entry's category lets it through (`Logging:LogLevel`, `SetMinimumLevel`, `AddFilter`); `MinimumEventLevel` and `MinimumBreadcrumbLevel` then decide what becomes an event or a breadcrumb. A category you hold at `Warning` (usually `Microsoft.AspNetCore`, `Microsoft.EntityFrameworkCore` and `System.Net.Http.HttpClient`) therefore adds no `Information` breadcrumbs, and a `MinimumBreadcrumbLevel` of `Debug` only has an effect where the host lets `Debug` through. `CronitorLoggerProvider` carries `[ProviderAlias("Cronitor")]`: to give Cronitor more or less than the other providers, use the `Logging:Cronitor:LogLevel` configuration section or `AddFilter<CronitorLoggerProvider>(...)`.
+- Breadcrumbs carry log text. The formatted message and the template parameters of every entry that passes these filters are kept as a breadcrumb and sent with the next error event. At `Information`, framework categories log request URLs with their query strings, SQL commands (with parameter values when sensitive data logging is on) and the URLs of outgoing HTTP calls. Keep those categories at `Warning` for Cronitor, or raise `MinimumBreadcrumbLevel`, unless you want that text in your error events. Every absolute URL in that text, in the template parameters and in scope values is filtered before it is kept: the user and password become `[Filtered]` and the fragment is removed. With `SendDefaultPii` off every query value becomes `[Filtered]` and the names stay (`?page=[Filtered]&flag`); with it on, the values of credential-like names are filtered, and a query value that is itself a URL is filtered the same way. A template parameter, scope value or dictionary entry whose name is credential-like (`Password`, `ApiKey`, `Token`, `SessionId`, `Otp`, `Pin` and the like) is sent as `[Filtered]` in `logentry.params`, `extra` and breadcrumb data, and the formatted message is rendered again with `[Filtered]` in its place. With `SendDefaultPii` off, e-mail addresses and IP addresses in the formatted message, the template, the template parameters and scope values also become `[Filtered]` (times such as `12:34:56`, names such as `Foo::Bar` and versions such as `1.2.3` stay). The text of a logged exception is not masked: it is sent like an exception you capture yourself.
+- SDK categories (`Cronitor` and `Cronitor.*`) and re-entrant log calls during capture are ignored. So is everything logged while Cronitor sends an error event, a ping or a Monitor API call: if the `HttpClient` you give the client has a handler that logs (the `IHttpClientFactory` handlers, a resilience handler), its entries about Cronitor's own requests become neither events nor breadcrumbs. A failed send cannot produce another event, and the ping URL, which holds your API key, does not reach a breadcrumb.
+
+Use `AddCronitor` on `ILoggingBuilder` with an existing client or with the singleton client in DI (registering the default client and flush hosted service when needed; passing a client replaces any earlier client and provider registration):
+
+```csharp
+using Cronitor;
+using Microsoft.Extensions.Logging;
+
+var cronitor = new CronitorClient(new CronitorOptions { IngestKey = "<ingest key>" });
+
+using var loggerFactory = LoggerFactory.Create(logging =>
+{
+    logging.AddCronitor(cronitor, options =>
+    {
+        options.MinimumEventLevel = LogLevel.Error;
+        options.MinimumBreadcrumbLevel = LogLevel.Information;
+        options.CaptureMessagesWithoutException = true;
+    });
+});
+
+var logger = loggerFactory.CreateLogger("MyApp.Orders");
+logger.LogInformation("Loading order {OrderId}", 1001);
+logger.LogError(ex, "Order {OrderId} failed", 1001);
+```
+
+## ASP.NET Core
+
+Install the companion package `Cronitor.Sdk.AspNetCore` (targets `net8.0`, namespace `Cronitor.AspNetCore`):
+
+```
+dotnet add package Cronitor.Sdk.AspNetCore
+```
+
+Call `builder.UseCronitor()` on `WebApplication.CreateBuilder()`. It registers `CronitorClient`, `CronitorLoggerProvider`, shutdown flushing, and an `IStartupFilter` that places the Cronitor middleware first in the pipeline:
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+// Reads the "Cronitor" section from appsettings.json and CRONITOR_* env vars;
+// callbacks override both.
+builder.UseCronitor(
+    options =>
+    {
+        options.IngestKey = "<ingest key>";
+    },
+    aspNetCore =>
+    {
+        aspNetCore.CaptureRequestBody = false;
+    });
+
+var app = builder.Build();
+
+app.MapGet("/orders/{id:int}/checkout", (int id) =>
+{
+    throw new InvalidOperationException($"Checkout failed for {id}");
+});
+
+app.Run();
+```
+
+`IWebHostBuilder.UseCronitor(...)` (inside `ConfigureWebHostDefaults`), `IHostBuilder.UseCronitor(...)` (0-argument or 2-argument overloads), and `services.AddCronitorAspNetCore(...)` are available for classic hosting setups. Note that calling `UseCronitor(Action<CronitorOptions>)` on `IHostBuilder`, or calling `UseCronitor(...)` on an `IHostApplicationBuilder`-typed reference, binds to the core `Cronitor.Sdk` overload and does not add the middleware; call `WebApplicationBuilder.UseCronitor(...)`, `webBuilder.UseCronitor(...)` inside `ConfigureWebHostDefaults`, or `services.AddCronitorAspNetCore(...)` instead. The position of the middleware cannot be chosen: it is always first in the pipeline. Calling `app.UseCronitor()` alongside `UseCronitor()` or `AddCronitorAspNetCore()` moves nothing; it is deduplicated per request so scope, breadcrumbs, and exception capture run once. Do not combine the core-only `services.AddCronitor()` with `app.UseCronitor()`: the log rules for the ASP.NET Core categories are then missing, and an exception that `UseExceptionHandler` handles is reported from the handler's log entry as `ILogger`, `handled: true`.
+
+An exception is reported once, by whoever sees it first. If your code calls `logger.LogError(ex, ...)` and then rethrows, the one event comes from the log entry (mechanism `ILogger`, `handled: true`, with the log message), although the request ends with a 500. To get `handled: false`, rethrow without logging the exception, or log it below `MinimumEventLevel`.
+
+For every request, the middleware:
+
+- Isolates an `AsyncLocal` scope (`PushScope()`) so one request's user, tags, and breadcrumbs never leak into another.
+- Captures unhandled exceptions with mechanism `AspNetCore.UnhandledException`, `handled: false`, and level `error`, then rethrows so ASP.NET Core's own error handling (500 response, developer exception page, or `UseExceptionHandler`) is unchanged. Errors handled by `UseExceptionHandler` (via `IExceptionHandlerFeature`) and the Development exception page (via `IDeveloperPageExceptionFilter`) are captured once with `handled: false` and deduplicated if already captured.
+- Attaches HTTP request details (`url`, `method`, filtered `query_string`, filtered `headers`, and `env`), the matched route template as `transaction` (e.g. `GET /orders/{id:int}/checkout`, falling back to `METHOD /path`), MVC `route.controller` / `route.action` tags, and a request-start `http` breadcrumb. Request status codes are not captured as events. The completion line of Serilog's request logging (`app.UseSerilogRequestLogging()`, category `Serilog.AspNetCore.RequestLoggingMiddleware`) is recorded as a breadcrumb only: the exception it logs is reported once, by the middleware, as unhandled, and a 5xx status alone is not an event.
+
+#### PII defaults
+
+`CronitorOptions.SendDefaultPii` is `false` by default:
+
+- **With PII off**: `user`, `cookies`, `env.REMOTE_ADDR`, and client-address or user-identity proxy headers (`X-Forwarded-*`, `Forwarded*`, `*-Client-IP`, `*ClientIP`, `*-Real-IP`, `CF-Connecting-IP`, `Remote-*`, `X-Envoy-External-Address`, `*-User`, `X-MS-Client-Principal*`, `X-Amzn-Oidc-*`, `X-Goog-IAP-*`, `Cf-Access-*`) are omitted. Every query value is replaced with `[Filtered]`, keeping only the names, in `request.query_string`, in URL-valued headers such as `Referer` and `Origin`, and in the request-start `http` breadcrumb (`request.url` carries no query).
+- **Always filtered**: exact credential headers (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token`, `X-Csrf-Token`, `X-Xsrf-Token`), JWT/assertion headers (`jwt`, `assertion`, `oidc-data`, `client-principal` without `-name`/`-id`), and any header, query parameter, or captured body key matching the shared sensitive-name rules (substrings such as `password`, `passwd`, `pwd`, `secret`, `token`, `apikey`, `authorization`, `sessionid`, `jwt`, `bearer`, `credential`, `saml`, `creditcard`, `cardnumber`, `cvv`, `cvc`, `csrf`, `xsrf`; or whole segments such as `pass`, `auth`, `key`, `sig`, `signature`, `session`, `sso`, `ssn`, `ticket`, `sid`, `card`, where a segment is a part of the name between separators and capital letters, so `api_key` and `apiKey` match and `monkey`, `lesson` and `className` do not) have their values replaced with `[Filtered]`. Query parameters in `Referer` and `Origin` headers are run through the same query-string filter. In a query string, `state` and `refresh` are filtered too, and a value that is itself a URL (`ReturnUrl=%2Freset%3Ftoken%3D...`) has its own query filtered by the same rules. The full list of rules is in the [package README](src/Cronitor.AspNetCore/README.md).
+- **With PII on (`SendDefaultPii = true`)**: `user` is populated from `HttpContext.User` claims (`NameIdentifier`, `Name`, `Email`) and `Connection.RemoteIpAddress`, `env.REMOTE_ADDR` and non-JWT forwarding/identity headers are included, and `cookies` are attached with session/auth/token/CSRF cookie values replaced with `[Filtered]`.
+
+#### ASP.NET Core options (`CronitorAspNetCoreOptions`)
+
+- `CaptureRequestBody` (default `false`): when `true`, attaches `application/json` and form bodies with a known `Content-Length` up to 8 KB, replacing values of credential-like keys with `[Filtered]`. The SDK does not read or buffer the body itself: it copies the bytes while the application reads them (model binding, `ReadFormAsync`, `Request.Body`). The request stream stays non-seekable, and request size limits (`RequestSizeLimit`, `MaxRequestBodySize`) apply as without the SDK. A body the application did not read to its end is not attached, for example when the error happens before model binding. Nothing is copied when the option is `false` or when `Content-Length` is unknown (chunked) or over 8 KB.
+- `FilterRequest` (`Func<HttpContext, bool>?`): return `true` to skip Cronitor scoping, breadcrumbs, and unhandled exception capture for a request.
+- `ExceptionFilters` (`IList<Func<Exception, HttpContext, bool>>`, plus `AddExceptionFilter(...)` / `AddExceptionFilter<T>()`): return `true` to ignore an exception. By default ignores `BadHttpRequestException` and what a client that went away leaves behind: `OperationCanceledException` and `IOException` when `HttpContext.RequestAborted` is cancelled, and `ConnectionResetException` and `ConnectionAbortedException` always (a client that drops the connection during an upload is not an application error). What Kestrel itself logs at Error about such a connection, including the request body it could not drain after the reset, is not an event either.
+- `IncludeUserFromClaims` (`bool?`, default `null`): overrides whether `HttpContext.User` claims (and IP when `SendDefaultPii` is enabled) are attached; follows `CronitorOptions.SendDefaultPii` when `null`.
+
+## Serilog
+
+Install the companion package `Cronitor.Sdk.Serilog` (targets `netstandard2.0` and `net8.0`; `WriteTo.Cronitor(...)` is in the `Serilog` namespace and `CronitorSink` is in `Cronitor.Serilog`):
+
+```
+dotnet add package Cronitor.Sdk.Serilog
+```
+
+Wire the sink into `LoggerConfiguration` with `WriteTo.Cronitor(client)`:
+
+```csharp
+using Cronitor;
+using Serilog;
+
+var cronitor = new CronitorClient(new CronitorOptions { IngestKey = "<ingest key>" });
+
+using var logger = new LoggerConfiguration()
+    .WriteTo.Cronitor(cronitor)
+    .CreateLogger();
+
+logger.Information("Loading order {OrderId}", 1001); // recorded as a breadcrumb
+logger.Error(ex, "Order {OrderId} failed", 1001);  // captured as an error event
+```
+
+In Generic Host and ASP.NET Core apps that use Serilog, `UseSerilog()` replaces `Microsoft.Extensions.Logging` providers, so `AddCronitor()`'s `ILoggerProvider` is not invoked. Register Cronitor as usual (`UseCronitor` / `AddCronitor`) and attach the Serilog sink to the DI-managed `CronitorClient` with `AddSerilog`:
+
+```csharp
+builder.UseCronitor(options => options.IngestKey = "<ingest key>");
+
+builder.Services.AddSerilog((sp, lc) => lc
+    .WriteTo.Cronitor(sp.GetRequiredService<CronitorClient>()));
+```
+
+- Entries at or above `minimumEventLevel` (default `LogEventLevel.Error`) with an exception are captured as exception events (mechanism `Serilog`, `handled: true`); entries without an exception are captured as message events when `captureMessagesWithoutException` is `true` (default).
+- Events carry `logger` (`SourceContext`), `logentry` (`message` template, `formatted`, and template `params` converted to plain data), and non-template properties (excluding `SourceContext`) in `extra`.
+- Entries at or above `minimumBreadcrumbLevel` (default `LogEventLevel.Information`) are added as breadcrumbs on the active scope with `category` set to `SourceContext`.
+- SDK categories (`Cronitor` and `Cronitor.*`) and re-entrant log calls are ignored, `Emit` never throws, and disposing the sink does not dispose the `CronitorClient`.
+- Do not wrap `WriteTo.Cronitor(...)` in `Serilog.Sinks.Async` (`WriteTo.Async`) or any sink that emits from another thread: `CronitorClient` already sends events from a background queue and never blocks, and the sink relies on the logging thread's active scope and re-entrancy guard (scoped breadcrumbs and tags are taken from the emitting thread, and events written from a `BeforeSend` callback are only ignored on the calling thread). Do not log through the same logger at or above `minimumEventLevel` from inside `BeforeSend`.
+- With `Cronitor.Sdk.AspNetCore`, the completion line of `app.UseSerilogRequestLogging()` (`Serilog.AspNetCore.RequestLoggingMiddleware`) is a breadcrumb only. An unhandled request exception is reported once, by the Cronitor middleware (`AspNetCore.UnhandledException`, `handled: false`), and a 5xx status alone is not an event. This rule and the other ASP.NET Core log rules belong to the `CronitorClient` from the service provider; a sink on a client you create yourself does not have them.
+- Do not combine the sink with `writeToProviders: true`. `AddSerilog(..., writeToProviders: true)` also forwards every entry to the other logging providers, so `CronitorLoggerProvider` and the sink both see it. An exception is still reported once, but an error without an exception is sent twice and every breadcrumb is recorded twice. Use one of the two: keep `writeToProviders` at its default (`false`), or leave out `WriteTo.Cronitor(...)`.
 
 ## Configuring Monitors
 
@@ -431,6 +686,8 @@ All exceptions derive from `CronitorException`:
 
 Capturing exceptions and messages never throws.
 
+A call that cannot reach the API or times out throws `HttpRequestException`. So does a call whose answer is larger than 32 MB: responses are read into memory up to that size and no further. Of an error answer the first 64 KB are kept for the exception message. The body of a ping response and of the response to an error event is not read.
+
 ## Package Configuration
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `ApiVersion` and an `Environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`; `CronitorOptions` reads them when constructed.
@@ -461,8 +718,14 @@ var cronitor = new CronitorClient(options);
 - `IngestKey` (`CRONITOR_INGEST_KEY`): ingest key of an Error App, used to capture exceptions and messages. Nothing is captured without it. It is a bare key: a URL or a DSN is not accepted.
 - `IngestUrl` (`CRONITOR_INGEST_URL`): the one host that telemetry pings and error events are sent to (default `https://cronitor.link`). EU accounts set it to `https://eu.cronitor.link`. A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<api key>/<monitor>` and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
 - `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, seconds): time allowed for each request to the ingest host, that is every telemetry ping and every error event (default 5 seconds). A value that is not a positive number is ignored and 5 seconds is used.
-- `Release` (`CRONITOR_RELEASE`): your application's release, sent with each event.
+- `Release` (`CRONITOR_RELEASE`): your application's release, sent with each error event. When unset, error events default to `<entry assembly name>@<version>`.
 - `CaptureExceptions`: whether the job wrapper sends the exception that fails a job (default `true`). `JobOptions.CaptureExceptions` overrides it for one job.
+- `CaptureUnhandledExceptions`: whether to install `AppDomain.CurrentDomain.UnhandledException` and `TaskScheduler.UnobservedTaskException` handlers, and the `FirstChanceException` handler that records the scope an exception was thrown in, when the client is constructed with an `IngestKey` (default `true`; decided at client construction).
+- `MaxBreadcrumbs`: maximum breadcrumbs kept per scope (default `100`).
+- `BeforeSend`: callback to modify or drop error events before they are sent.
+- `SampleRate`: fraction of error events to send, from `0.0` to `1.0` (default `1.0`).
+- `InAppInclude` / `InAppExclude`: namespace or type-name prefixes that override assembly-based `in_app` frame classification.
+- `SendDefaultPii`: whether framework integrations may attach user details, IP addresses, request headers and cookies on their own (default `false`). In this package only the logging integration reads it: off, it replaces the query values of URLs and the e-mail and IP addresses in log text with `[Filtered]`. It does not change what you set on a scope or the machine name sent as `server_name`.
 
 Per-monitor overrides are available as well: `cronitor.Monitor("key", apiKey: "...", apiVersion: "...", environment: "...")`.
 
