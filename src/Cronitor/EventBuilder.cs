@@ -28,6 +28,7 @@ internal static class EventBuilder
     public const int MaxMechanismLength = 64;
     public const int MaxChainedExceptions = 10;
     public const int MaxRequestEntries = 200;
+    public const int MaxLogEntryParams = 100;
 
     public static readonly string SdkVersion = CronitorClient.UserAgent.Substring(SdkName.Length + 1);
 
@@ -62,7 +63,10 @@ internal static class EventBuilder
         CronitorOptions settings,
         string? message = null,
         Exception? exception = null,
-        List<object?>? exceptionValues = null)
+        List<object?>? exceptionValues = null,
+        string? hostEnvironment = null,
+        string? logger = null,
+        CronitorLogEntry? logEntry = null)
     {
         var callTags = ReadTags(options?.Tags);
         var series = options?.Series;
@@ -125,10 +129,12 @@ internal static class EventBuilder
             scope.Transaction,
             fingerprint,
             ResolveRelease(settings),
-            ResolveEnvironment(environment, settings),
+            ResolveEnvironment(environment, settings, hostEnvironment),
             scope.Breadcrumbs,
             exception,
-            exceptionValues);
+            exceptionValues,
+            logger,
+            logEntry);
     }
 
     /// <summary>Serializes a <see cref="CronitorEvent"/> into the wire dictionary, applying all field caps.</summary>
@@ -191,7 +197,20 @@ internal static class EventBuilder
             built["environment"] = Cut(ev.Environment!, MaxFieldLength);
         }
 
-        if (ev.Message is not null)
+        if (!string.IsNullOrEmpty(ev.Logger))
+        {
+            built["logger"] = Cut(ev.Logger!, MaxFieldLength);
+        }
+
+        if (ev.LogEntry is not null)
+        {
+            var logEntry = SerializeLogEntry(ev.LogEntry);
+            if (logEntry is not null)
+            {
+                built["logentry"] = logEntry;
+            }
+        }
+        else if (ev.Message is not null)
         {
             built["message"] = new Dictionary<string, object?>
             {
@@ -284,7 +303,7 @@ internal static class EventBuilder
         return Env("CRONITOR_RELEASE") ?? DefaultRelease;
     }
 
-    internal static string ResolveEnvironment(string? explicitEnvironment, CronitorOptions settings)
+    internal static string ResolveEnvironment(string? explicitEnvironment, CronitorOptions settings, string? hostEnvironment = null)
     {
         if (!string.IsNullOrEmpty(explicitEnvironment))
         {
@@ -302,8 +321,47 @@ internal static class EventBuilder
             return fromCronitor;
         }
 
+        if (!string.IsNullOrEmpty(hostEnvironment))
+        {
+            return NormalizeDotNetEnvironment(hostEnvironment!);
+        }
+
         var fromDotNet = Env("DOTNET_ENVIRONMENT") ?? Env("ASPNETCORE_ENVIRONMENT");
         return fromDotNet is not null ? NormalizeDotNetEnvironment(fromDotNet) : "production";
+    }
+
+    private static Dictionary<string, object?>? SerializeLogEntry(CronitorLogEntry logEntry)
+    {
+        var result = new Dictionary<string, object?>();
+        if (!string.IsNullOrEmpty(logEntry.Message))
+        {
+            result["message"] = Cut(logEntry.Message!, MaxMessageLength);
+            if (!string.IsNullOrEmpty(logEntry.Formatted))
+            {
+                result["formatted"] = Cut(logEntry.Formatted!, MaxMessageLength);
+            }
+        }
+        else if (!string.IsNullOrEmpty(logEntry.Formatted))
+        {
+            var cut = Cut(logEntry.Formatted!, MaxMessageLength);
+            result["message"] = cut;
+            result["formatted"] = cut;
+        }
+        else
+        {
+            return null;
+        }
+
+        if (logEntry.Params is { Count: > 0 })
+        {
+            var values = ExtraSanitizer.SanitizeList(logEntry.Params, MaxLogEntryParams);
+            if (values.Count > 0)
+            {
+                result["params"] = values;
+            }
+        }
+
+        return result;
     }
 
     private static string NormalizeDotNetEnvironment(string value)

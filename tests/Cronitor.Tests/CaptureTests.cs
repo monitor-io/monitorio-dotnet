@@ -257,6 +257,15 @@ public class CaptureTests
     }
 
     [Fact]
+    public void Sdk_integration_assemblies_are_treated_as_sdk_frames()
+    {
+        Assert.True(StackFrames.IsSdkAssembly(typeof(StackFrames).Assembly));
+        Assert.True(StackFrames.IsSdkAssemblyName("Cronitor.Sdk.AspNetCore"));
+        Assert.True(StackFrames.IsSdkAssemblyName("Cronitor.Sdk.Serilog"));
+        Assert.False(StackFrames.IsSdkAssemblyName("MyApp.Web"));
+    }
+
+    [Fact]
     public void A_deep_stack_keeps_fifty_frames_from_each_end()
     {
         using var harness = new CaptureHarness();

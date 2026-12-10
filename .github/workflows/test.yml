@@ -65,6 +65,11 @@ jobs:
             framework: "net10.0"
           - dotnet-version: "11.0.x"
             framework: "net11.0"
+          # The same tests against the netstandard2.0 build of every package that ships one,
+          # which no other job runs. Cronitor.Sdk.AspNetCore is net8.0 only; its tests run unchanged.
+          - dotnet-version: "netstandard2.0 library"
+            framework: "net8.0"
+            test-args: "-p:CronitorLibraryTfm=netstandard2.0"
     steps:
       - uses: actions/checkout@v7
       - name: Set up .NET
@@ -87,8 +92,8 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
       - name: Run Tests
         run: >
-          dotnet test --framework ${{ matrix.framework }}
-          --logger "trx;LogFileName=test-results.trx"
+          dotnet test --framework ${{ matrix.framework }} ${{ matrix.test-args }}
+          --logger "trx;LogFilePrefix=test-results"
           --logger "console;verbosity=normal"
           --results-directory TestResults
           --blame-hang-timeout 5m
@@ -115,30 +120,74 @@ jobs:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
           restore-keys: nuget-${{ runner.os }}-
-      # Packs what release.yml would publish and compares its public API with the last release
-      # on nuget.org, so a breaking change fails here and not after a release.
-      - name: Pack and validate against the released package
-        run: >
-          dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
-          -p:ContinuousIntegrationBuild=true
-          -p:EnablePackageValidation=true
-          -p:PackageValidationBaselineVersion=2.0.0
+      # Packs every package release.yml would publish. Cronitor.Sdk is compared with its last
+      # release on nuget.org, so a breaking change fails here and not after a release. The
+      # integration packages have no release yet: package validation still checks that their
+      # target frameworks agree with each other. Give them a baseline after their first release.
+      - name: Pack and validate
+        run: |
+          version_of() { sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$1"; }
+          core=$(version_of src/Cronitor/Cronitor.csproj)
+          version_args=()
+          for project in src/Cronitor.*/Cronitor.*.csproj; do
+            [ -e "${project}" ] || continue
+            if [ "$(version_of "${project}")" != "${core}" ]; then
+              # An integration package refuses to pack against an older Cronitor.Sdk
+              # (VerifyCorePackageVersion in its project file), and between releases the
+              # versions can differ. So that this job still packs and validates every package,
+              # it then gives all of them one pre-release version of the core's number.
+              # release.yml passes no version, so a release with different versions still fails.
+              version_args=("-p:Version=${core}-ci")
+              echo "::warning file=${project}::$(basename "${project}" .csproj) is $(version_of "${project}") and Cronitor.Sdk is ${core}. Packed as ${core}-ci for this check only; release.yml refuses to release until the versions agree."
+            fi
+          done
+          dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out \
+            -p:ContinuousIntegrationBuild=true -p:EnablePackageValidation=true \
+            -p:PackageValidationBaselineVersion=2.0.0 "${version_args[@]}"
+          for project in src/Cronitor.*/Cronitor.*.csproj; do
+            [ -e "${project}" ] || continue
+            dotnet pack "${project}" --configuration Release --output out \
+              -p:ContinuousIntegrationBuild=true -p:EnablePackageValidation=true "${version_args[@]}"
+          done
       - name: Check package contents
         run: |
-          package=$(ls out/Cronitor.Sdk.*.nupkg)
-          unzip -Z1 "${package}" > out/contents.txt
-          cat out/contents.txt
-          for file in README.md Cronitor.Sdk.nuspec \
+          check() {
+            package=$(ls out/"$1".[0-9]*.nupkg)
+            shift
+            unzip -Z1 "${package}" > out/contents.txt
+            echo "== ${package}"; cat out/contents.txt
+            for file in README.md "$@"; do
+              grep -qxF "${file}" out/contents.txt || { echo "::error::${file} is missing from ${package}"; exit 1; }
+            done
+          }
+          check Cronitor.Sdk Cronitor.Sdk.nuspec \
             lib/netstandard2.0/Cronitor.dll lib/netstandard2.0/Cronitor.xml \
-            lib/net8.0/Cronitor.dll lib/net8.0/Cronitor.xml; do
-            grep -qxF "${file}" out/contents.txt || { echo "::error::${file} is missing from ${package}"; exit 1; }
-          done
-          symbols=$(ls out/Cronitor.Sdk.*.snupkg)
+            lib/net8.0/Cronitor.dll lib/net8.0/Cronitor.xml
+          symbols=$(ls out/Cronitor.Sdk.[0-9]*.snupkg)
           unzip -Z1 "${symbols}" > out/symbols.txt
-          cat out/symbols.txt
+          echo "== ${symbols}"; cat out/symbols.txt
           for file in lib/netstandard2.0/Cronitor.pdb lib/net8.0/Cronitor.pdb; do
             grep -qxF "${file}" out/symbols.txt || { echo "::error::${file} is missing from ${symbols}"; exit 1; }
           done
+          if [ -d src/Cronitor.AspNetCore ]; then
+            check Cronitor.Sdk.AspNetCore Cronitor.Sdk.AspNetCore.nuspec \
+              lib/net8.0/Cronitor.Sdk.AspNetCore.dll lib/net8.0/Cronitor.Sdk.AspNetCore.xml
+            # The package must reference the shared framework, not ship or depend on its assemblies.
+            unzip -p out/Cronitor.Sdk.AspNetCore.[0-9]*.nupkg Cronitor.Sdk.AspNetCore.nuspec \
+              | grep -q '<frameworkReference name="Microsoft.AspNetCore.App" />' \
+              || { echo "::error::Cronitor.Sdk.AspNetCore has no FrameworkReference to Microsoft.AspNetCore.App"; exit 1; }
+          fi
+          if [ -d src/Cronitor.Serilog ]; then
+            check Cronitor.Sdk.Serilog Cronitor.Sdk.Serilog.nuspec \
+              lib/netstandard2.0/Cronitor.Sdk.Serilog.dll lib/netstandard2.0/Cronitor.Sdk.Serilog.xml \
+              lib/net8.0/Cronitor.Sdk.Serilog.dll lib/net8.0/Cronitor.Sdk.Serilog.xml
+          fi
+      # The integration packages call internal members of Cronitor.Sdk (InternalsVisibleTo), so
+      # all packages are released together with one version. With an older Cronitor.Sdk an
+      # application fails at startup with TypeLoadException. This checks the version and the
+      # Cronitor.Sdk dependency that ended up in each packed nuspec.
+      - name: Check package versions are in lockstep
+        run: bash .github/scripts/check-package-versions.sh out
       - name: Upload package
         uses: actions/upload-artifact@v7
         with:

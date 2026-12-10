@@ -70,6 +70,31 @@ internal sealed class ExtraSanitizer
     public static object? SanitizeValue(object? value) =>
         value is null ? null : new ExtraSanitizer().Convert(value, 1);
 
+    public static List<object?> SanitizeList(IList<object?> source, int maxItems, int maxTotalLength = MaxTotalLength)
+    {
+        var result = new List<object?>();
+        var sanitizer = new ExtraSanitizer(maxTotalLength);
+        try
+        {
+            var count = 0;
+            foreach (var item in source)
+            {
+                if (count++ >= maxItems || !sanitizer.Take())
+                {
+                    break;
+                }
+
+                result.Add(sanitizer.Convert(item, 1));
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
+
     /// <summary>
     /// The string-keyed entries of <see cref="Exception.Data"/>. Nobody chose these values for
     /// an error report, so less of them is sent than of <c>extra</c>: the value of a key that
@@ -191,6 +216,30 @@ internal sealed class ExtraSanitizer
 
     public static object? CloneValue(object? value) =>
         value is null ? null : new ExtraSanitizer().CloneEntry(value);
+
+    public static List<object?> CloneList(IList<object?> source, int maxTotalLength = MaxTotalLength)
+    {
+        var result = new List<object?>();
+        var sanitizer = new ExtraSanitizer(maxTotalLength);
+        try
+        {
+            foreach (var item in source)
+            {
+                if (!sanitizer.Take())
+                {
+                    break;
+                }
+
+                result.Add(sanitizer.CloneEntry(item));
+            }
+        }
+        catch (Exception)
+        {
+            // Keep entries read before enumeration failed.
+        }
+
+        return result;
+    }
 
     private object? CloneEntry(object? value)
     {

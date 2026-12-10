@@ -189,7 +189,7 @@ public sealed partial class CronitorClient
         catch (Exception ex)
         {
             // Only the exception type is logged: its text can hold the ping URL, and so the API key.
-            Logger.LogWarning(
+            SdkLogger.LogWarning(
                 "Cronitor could not send the {State} ping for monitor '{Key}': {Error}.",
                 ping.State?.ToWireValue(),
                 monitor.Key,

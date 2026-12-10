@@ -25,7 +25,9 @@ public sealed class CronitorEvent
         string? environment,
         List<CronitorBreadcrumb> breadcrumbs,
         Exception? exception,
-        List<object?>? exceptionValues)
+        List<object?>? exceptionValues,
+        string? logger = null,
+        CronitorLogEntry? logEntry = null)
     {
         EventId = eventId;
         Timestamp = timestamp;
@@ -43,6 +45,8 @@ public sealed class CronitorEvent
         Breadcrumbs = breadcrumbs;
         Exception = exception;
         ExceptionValues = exceptionValues;
+        Logger = logger;
+        LogEntry = logEntry;
     }
 
     /// <summary>Unique identifier of the event (32 lowercase hex characters).</summary>
@@ -87,6 +91,12 @@ public sealed class CronitorEvent
     /// <summary>Breadcrumbs recorded before the event, oldest first.</summary>
     public IList<CronitorBreadcrumb> Breadcrumbs { get; set; }
 
+    /// <summary>Logger category name when the event originated from a logger, or <c>null</c>.</summary>
+    public string? Logger { get; set; }
+
+    /// <summary>Structured log entry when the event originated from a logger, or <c>null</c>.</summary>
+    public CronitorLogEntry? LogEntry { get; set; }
+
     /// <summary>Original exception that was captured, or <c>null</c> for a message event.</summary>
     public Exception? Exception { get; }
 
@@ -116,6 +126,32 @@ public sealed class CronitorEvent
             Environment,
             Breadcrumbs is null ? new List<CronitorBreadcrumb>() : Breadcrumbs.Select(b => b.Clone()).ToList(),
             Exception,
-            ExceptionValues);
+            ExceptionValues,
+            Logger,
+            LogEntry?.Clone());
     }
+}
+
+/// <summary>Structured log entry attached to an event captured from a logger.</summary>
+public sealed class CronitorLogEntry
+{
+    /// <summary>Creates a log entry.</summary>
+    public CronitorLogEntry(string? message = null, string? formatted = null, IList<object?>? parameters = null)
+    {
+        Message = message;
+        Formatted = formatted;
+        Params = parameters;
+    }
+
+    /// <summary>Unformatted message template, when present.</summary>
+    public string? Message { get; set; }
+
+    /// <summary>Formatted log message, when present.</summary>
+    public string? Formatted { get; set; }
+
+    /// <summary>Template parameter values, when present.</summary>
+    public IList<object?>? Params { get; set; }
+
+    internal CronitorLogEntry Clone() =>
+        new(Message, Formatted, Params is null ? null : ExtraSanitizer.CloneList(Params));
 }

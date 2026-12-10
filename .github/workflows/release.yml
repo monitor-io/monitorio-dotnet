@@ -43,18 +43,27 @@ jobs:
           echo "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
             || { echo "Version ${version} is not MAJOR.MINOR.PATCH"; exit 1; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-      - name: Check version matches csproj
+      # Cronitor.Sdk and its integration packages are released together with one version.
+      - name: Check version matches every csproj
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Cronitor/Cronitor.csproj)
-          [ "${{ steps.version.outputs.version }}" = "${version}" ] \
-            || { echo "Requested ${{ steps.version.outputs.version }} but csproj has ${version}"; exit 1; }
+          for project in src/*/*.csproj; do
+            version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "${project}")
+            [ "${VERSION}" = "${version}" ] \
+              || { echo "Requested ${VERSION} but ${project} has ${version}"; exit 1; }
+          done
       - name: Run Tests
         run: dotnet test --configuration Release
-      # Writes out/*.nupkg and its symbol package out/*.snupkg; the push below sends both.
+      # Writes out/*.nupkg, and for Cronitor.Sdk its symbol package out/*.snupkg; the push below sends both.
       - name: Pack
-        run: >
-          dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
-          -p:ContinuousIntegrationBuild=true
+        run: |
+          for project in src/*/*.csproj; do
+            dotnet pack "${project}" --configuration Release --output out \
+              -p:ContinuousIntegrationBuild=true
+          done
+      - name: Check package versions are in lockstep
+        run: bash .github/scripts/check-package-versions.sh out
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'
         run: |

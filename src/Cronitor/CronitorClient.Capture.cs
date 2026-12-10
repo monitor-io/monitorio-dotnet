@@ -12,6 +12,7 @@ public sealed partial class CronitorClient
 {
     internal const string ManualMechanism = "generic";
     internal const string JobMechanism = "cronitor.job";
+    internal const string LoggerMechanism = "ILogger";
 
     private const int MaxDedupeDepth = EventBuilder.MaxChainedExceptions;
     private const int MaxDedupeExceptions = 100;
@@ -155,7 +156,7 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            SafeLog(() => Logger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name));
+            SafeLog(() => SdkLogger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name));
             return false;
         }
     }
@@ -169,13 +170,22 @@ public sealed partial class CronitorClient
         }
         catch (Exception ex)
         {
-            SafeLog(() => Logger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name));
+            SafeLog(() => SdkLogger.LogWarning("Cronitor flush failed: {Error}.", ex.GetType().Name));
             return false;
         }
     }
 
-    internal string? SendException(Exception? exception, CaptureOptions? options, string? monitor, string? environment, string mechanism, bool handled)
+    internal string? SendException(
+        Exception? exception,
+        CaptureOptions? options,
+        string? monitor,
+        string? environment,
+        string mechanism,
+        bool handled,
+        string? logger = null,
+        CronitorLogEntry? logEntry = null)
     {
+        CronitorLoggingSuppression.Enter();
         try
         {
             if (exception is null || _inBeforeSend.Value)
@@ -209,23 +219,38 @@ public sealed partial class CronitorClient
                 environment,
                 _currentJob.Value,
                 Options,
+                message: logEntry?.Formatted ?? logEntry?.Message,
                 exception: exception,
-                exceptionValues: exceptionValues);
+                exceptionValues: exceptionValues,
+                hostEnvironment: HostEnvironment,
+                logger: logger,
+                logEntry: logEntry);
 
             return SubmitEvent(ev, credentials);
         }
         catch (Exception ex)
         {
-            SafeLog(() => Logger.LogWarning("Cronitor could not capture an exception: {Error}.", ex.GetType().Name));
+            SafeLog(() => SdkLogger.LogWarning("Cronitor could not capture an exception: {Error}.", ex.GetType().Name));
             return null;
+        }
+        finally
+        {
+            CronitorLoggingSuppression.Exit();
         }
     }
 
-    internal string? SendMessage(string? message, CaptureOptions? options, string? monitor, string? environment)
+    internal string? SendMessage(
+        string? message,
+        CaptureOptions? options,
+        string? monitor,
+        string? environment,
+        string? logger = null,
+        CronitorLogEntry? logEntry = null)
     {
+        CronitorLoggingSuppression.Enter();
         try
         {
-            if (message is null || _inBeforeSend.Value)
+            if ((message is null && logEntry is null) || _inBeforeSend.Value)
             {
                 return null;
             }
@@ -244,14 +269,21 @@ public sealed partial class CronitorClient
                 environment,
                 _currentJob.Value,
                 Options,
-                message: message);
+                message: message,
+                hostEnvironment: HostEnvironment,
+                logger: logger,
+                logEntry: logEntry);
 
             return SubmitEvent(ev, credentials);
         }
         catch (Exception ex)
         {
-            SafeLog(() => Logger.LogWarning("Cronitor could not capture a message: {Error}.", ex.GetType().Name));
+            SafeLog(() => SdkLogger.LogWarning("Cronitor could not capture a message: {Error}.", ex.GetType().Name));
             return null;
+        }
+        finally
+        {
+            CronitorLoggingSuppression.Exit();
         }
     }
 
@@ -287,7 +319,7 @@ public sealed partial class CronitorClient
         {
             if (Interlocked.Exchange(ref _reportedBeforeSendFailure, 1) == 0)
             {
-                SafeLog(() => Logger.LogWarning("CronitorOptions.BeforeSend threw {Error}; sending the event unchanged.", ex.GetType().Name));
+                SafeLog(() => SdkLogger.LogWarning("CronitorOptions.BeforeSend threw {Error}; sending the event unchanged.", ex.GetType().Name));
             }
 
             return ev;
@@ -315,7 +347,7 @@ public sealed partial class CronitorClient
         {
             if (Interlocked.Exchange(ref _reportedInvalidSampleRate, 1) == 0)
             {
-                SafeLog(() => Logger.LogWarning(
+                SafeLog(() => SdkLogger.LogWarning(
                     "CronitorOptions.SampleRate must be between 0.0 and 1.0; ignoring {SampleRate} and sending all events.",
                     rate));
             }
@@ -335,6 +367,16 @@ public sealed partial class CronitorClient
         catch (Exception)
         {
         }
+    }
+
+    internal void SuppressException(Exception exception)
+    {
+        if (exception is null)
+        {
+            return;
+        }
+
+        TryClaimExceptionChain(exception);
     }
 
     private bool TryClaimExceptionChain(Exception exception)

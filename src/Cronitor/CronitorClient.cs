@@ -52,6 +52,8 @@ public sealed partial class CronitorClient : IDisposable
     private readonly IngestTransport _transport;
     private readonly CronitorScope _rootScope;
     private readonly GlobalHooks? _globalHooks;
+    private string? _hostEnvironment;
+    private CronitorLogCategoryRules? _logCategoryRules;
 
     /// <summary>
     /// Creates a client. When <paramref name="handler"/> is omitted a default handler wrapped in
@@ -80,14 +82,47 @@ public sealed partial class CronitorClient : IDisposable
         _ownsHttp = ownsHttp;
         Options = options ?? new CronitorOptions();
         Logger = logger ?? NullLogger.Instance;
-        _transport = !ownsHttp ? new IngestTransport(Options, Logger, () => http, ownsHttp: false)
-            : handler is not null ? new IngestTransport(Options, Logger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
-            : new IngestTransport(Options, Logger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
+        SdkLogger = logger is null || ReferenceEquals(logger, NullLogger.Instance) ? NullLogger.Instance : new SuppressedLogger(logger);
+        _transport = !ownsHttp ? new IngestTransport(Options, SdkLogger, () => http, ownsHttp: false)
+            : handler is not null ? new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
+            : new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
         _rootScope = new CronitorScope(() => Options.MaxBreadcrumbs);
         _globalHooks = GlobalHooks.TryInstall(this);
     }
 
     internal bool OwnsGlobalHooks => _globalHooks is not null;
+
+    internal string? HostEnvironment
+    {
+        get => Volatile.Read(ref _hostEnvironment);
+        set => Volatile.Write(ref _hostEnvironment, value);
+    }
+
+    internal void TrySetHostEnvironment(string? environmentName)
+    {
+        if (!string.IsNullOrEmpty(environmentName))
+        {
+            Interlocked.CompareExchange(ref _hostEnvironment, environmentName, null);
+        }
+    }
+
+    internal CronitorLogCategoryRules? LogCategoryRules
+    {
+        get => Volatile.Read(ref _logCategoryRules);
+        set => Volatile.Write(ref _logCategoryRules, value);
+    }
+
+    internal void TrySetLogCategoryRules(CronitorLogCategoryRules? rules)
+    {
+        if (rules is not null && !rules.IsEmpty)
+        {
+            Interlocked.CompareExchange(ref _logCategoryRules, rules, null);
+        }
+    }
+
+    internal void SkipExitFlush() => _transport.SkipExitFlush();
+
+    internal ILogger SdkLogger { get; }
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
     public CronitorOptions Options { get; }
@@ -326,6 +361,11 @@ public sealed partial class CronitorClient : IDisposable
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken cancellationToken, bool readBody = true)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        // A ping URL holds the API key. What the handlers of an application's HttpClient log
+        // about this request must not become a breadcrumb or an event. The mark ends with this
+        // method: the caller's flow does not see it.
+        CronitorLoggingSuppression.EnterSendFlow();
         cts.CancelAfter(timeout);
         HttpResponseMessage? response = null;
         try

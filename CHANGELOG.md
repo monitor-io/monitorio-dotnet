@@ -27,6 +27,53 @@ All notable changes to this project are documented in this file.
 - String-keyed `Exception.Data` entries sent in each exception's `mechanism.data`.
 - Automatic `release` (`<entry assembly>@<version>`) and `environment` (`DOTNET_ENVIRONMENT`,
   `ASPNETCORE_ENVIRONMENT`, `"production"`) detection for error events only.
+- `Microsoft.Extensions.Logging` integration: `CronitorLoggerProvider` (`[ProviderAlias("Cronitor")]`),
+  `CronitorLoggingOptions`, `CronitorLogEntry` (`CronitorEvent.LogEntry`), and
+  `ILoggingBuilder.AddCronitor(...)` with template-based `logentry`, `logger` category,
+  structured `extra` and `BeginScope` capture, `EventId` tags, scope breadcrumbs, and recursion
+  and SDK-category (`Cronitor` / `Cronitor.*`) suppression. The provider follows the host's log
+  filters and adds no rule of its own: a category held at `Warning` adds no `Information`
+  breadcrumbs, and `Logging:Cronitor:LogLevel` gives Cronitor more or less than other providers.
+  A template parameter or scope value that is not a string, number, boolean, date or a collection
+  of those is sent as its `ToString()` text; the properties of logged objects are never read.
+  Entries logged while an error event, a ping or a Monitor API call is being sent (by a logging
+  handler of the `HttpClient` given to the client) are ignored, so a failed send cannot produce
+  another event and the API key in a ping URL does not reach a breadcrumb.
+  Absolute URLs in log text, template parameters and scope values lose their user, password and
+  fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
+  credential-like names). The value of a template parameter, scope value or dictionary entry with a
+  credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
+  formatted message. With `SendDefaultPii` off, e-mail and IP addresses in log text and log values
+  are `[Filtered]`; the text of a logged exception is not changed.
+- Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
+  `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
+  `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
+  on host shutdown. The logger provider asks the container for the client when the first entry
+  needs it, so a client you register with a factory that uses `ILogger<CronitorClient>` or
+  `IHttpClientFactory` works together with `Logging.AddCronitor()`. The exception of a crashed
+  `BackgroundService` is reported once, as unhandled (`handled: false`).
+- New `Cronitor.Sdk.AspNetCore` package (`Cronitor.AspNetCore`, `net8.0`, v2.1.0):
+  `IServiceCollection.AddCronitorAspNetCore(...)`, `IApplicationBuilder.UseCronitor()`,
+  `WebApplicationBuilder` / `IWebHostBuilder` / `IHostBuilder` `UseCronitor(...)` overloads,
+  `CronitorAspNetCoreOptions`, per-request isolated scopes, unhandled exception and
+  `IExceptionHandlerFeature` capture (`AspNetCore.UnhandledException`, `handled: false`),
+  route-pattern `transaction` and MVC `route.controller`/`route.action` tags, lazy claims-based
+  `user` (respecting `SendDefaultPii`), filtered request headers/query/cookies and opt-in 8 KB
+  JSON/form body capture, and request-start `http` breadcrumbs. The user and password of a URL
+  in a query value, a URL-valued header or a captured body value are `[Filtered]`. With
+  `SendDefaultPii = false` every query value is `[Filtered]` (names are kept) in `query_string`,
+  URL-valued headers and the `http` breadcrumb.
+- New `Cronitor.Sdk.Serilog` package (`Cronitor.Serilog` / `Serilog.WriteTo.Cronitor`,
+  `netstandard2.0` and `net8.0`, v2.1.0): `CronitorSink` (`ILogEventSink`) and
+  `LoggerSinkConfiguration.Cronitor(...)` with exception (`Serilog`, `handled: true`) and message
+  event capture, `SourceContext` `logger`, structured `logentry` (`message`, `formatted`, `params`)
+  and `extra` conversion, active-scope breadcrumbs, and SDK-category / re-entrancy suppression.
+  Absolute URLs in the message, template and property values lose their user, password and
+  fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
+  credential-like names). The value of a property, destructured member or dictionary key with a
+  credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
+  rendered message. With `SendDefaultPii` off, e-mail and IP addresses in log text and property
+  values are `[Filtered]`; the text of a logged exception is not changed.
 
 ### Changed
 
@@ -48,7 +95,13 @@ All notable changes to this project are documented in this file.
   `AggregateException` members) are dropped across all capture paths (manual, jobs and hooks).
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
   frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
-- Envelope trimming drops breadcrumbs and request data/cookies/headers before cutting stack frames.
+- Envelope trimming drops breadcrumbs, request details, exception data, and `logentry.params` before cutting stack frames.
+- New package dependencies, for every consumer: `Microsoft.Extensions.Logging` 8.0.1 (the full
+  package, not only the abstractions; it brings `Microsoft.Extensions.DependencyInjection` and
+  `Microsoft.Extensions.Options`), `Microsoft.Extensions.Configuration.Abstractions` 8.0.0,
+  `Microsoft.Extensions.DependencyInjection.Abstractions` 8.0.2 and
+  `Microsoft.Extensions.Hosting.Abstractions` 8.0.1. 2.0.0 depended on
+  `Microsoft.Extensions.Logging.Abstractions` and `YamlDotNet` only.
 - Exception messages, captured messages and breadcrumb messages are scrubbed before an event is
   queued: the token after `Bearer` or `Basic`, the user and password of a URL and the value of
   `name=value` or `name: value` with a credential-like name become `[Filtered]`. The server
