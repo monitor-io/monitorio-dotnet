@@ -30,6 +30,7 @@ public class TextScrubberTests
         { "Password\t=\thunter2", "Password\t=\t[Filtered]" },
         { "pass%77ord=hunter2", "pass%77ord=[Filtered]" },
         { "password=\"cut in the middle\nnext line", "password=\"[Filtered]\nnext line" },
+        { "password=\"cut\nnext line says \"hi\"", "password=\"[Filtered]\nnext line says \"hi\"" },
     };
 
     public static TheoryData<string> Untouched => new()
@@ -111,6 +112,7 @@ public class TextScrubberTests
         "password=",
         "password='",
         "password=\"",
+        "password=\"\n",
         "token: ",
         "token:\t\t\t\t",
         "=",

@@ -238,19 +238,19 @@ internal static class TextScrubber
             int resume;
             if (IsQuote(text[next]))
             {
+                // The closing quote on the same line. Without one (text that was cut, a quote in
+                // the value) the value is the rest of the line. The search stops at the line end,
+                // so that a line without a closing quote is read once and not once per pair.
                 valueStart = next + 1;
-                var close = text.IndexOf(text[next], valueStart);
-                if (close >= 0)
+                var quote = text[next];
+                var close = valueStart;
+                while (close < length && text[close] != quote && text[close] != '\n' && text[close] != '\r')
                 {
-                    valueEnd = close;
-                    resume = close + 1;
+                    close++;
                 }
-                else
-                {
-                    // No closing quote, for example in text that was cut: the rest of the line.
-                    valueEnd = EndOfLine(text, valueStart);
-                    resume = valueEnd;
-                }
+
+                valueEnd = close;
+                resume = close < length && text[close] == quote ? close + 1 : close;
             }
             else
             {
