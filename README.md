@@ -266,7 +266,7 @@ var first = await group.EventAsync(events.GetProperty("data")[0].GetProperty("ev
 
 ## Logging and Hosting
 
-`Cronitor.Sdk` integrates directly with `Microsoft.Extensions.Logging`, dependency injection, and the .NET Generic Host without extra packages.
+`Cronitor.Sdk` integrates directly with `Microsoft.Extensions.Logging`, dependency injection, and the .NET Generic Host; there is no separate Cronitor package to install. The integration is part of the core package, so the package depends on `Microsoft.Extensions.Logging` (the full package, which brings `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Options`) and on `Microsoft.Extensions.Configuration.Abstractions`, `Microsoft.Extensions.DependencyInjection.Abstractions` and `Microsoft.Extensions.Hosting.Abstractions`, all 8.x. Every application that references `Cronitor.Sdk` gets them, also one that only sends pings.
 
 ### Worker Service and Generic Host
 

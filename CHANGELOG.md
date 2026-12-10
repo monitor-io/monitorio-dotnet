@@ -44,6 +44,12 @@ All notable changes to this project are documented in this file.
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
   frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
 - Envelope trimming drops breadcrumbs, request details, exception data, and `logentry.params` before cutting stack frames.
+- New package dependencies, for every consumer: `Microsoft.Extensions.Logging` 8.0.1 (the full
+  package, not only the abstractions; it brings `Microsoft.Extensions.DependencyInjection` and
+  `Microsoft.Extensions.Options`), `Microsoft.Extensions.Configuration.Abstractions` 8.0.0,
+  `Microsoft.Extensions.DependencyInjection.Abstractions` 8.0.2 and
+  `Microsoft.Extensions.Hosting.Abstractions` 8.0.1. 2.0.0 depended on
+  `Microsoft.Extensions.Logging.Abstractions` and `YamlDotNet` only.
 
 ## 2.0.0
 
