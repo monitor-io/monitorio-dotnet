@@ -34,7 +34,8 @@ All notable changes to this project are documented in this file.
   fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
   credential-like names). The value of a template parameter, scope value or dictionary entry with a
   credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
-  formatted message.
+  formatted message. With `SendDefaultPii` off, e-mail and IP addresses in log text and log values
+  are `[Filtered]`; the text of a logged exception is not changed.
 - Dependency injection and Generic Host integration: `IServiceCollection.AddCronitor(...)`,
   `IHostApplicationBuilder.UseCronitor(...)`, `IHostBuilder.UseCronitor(...)`, `"Cronitor"`
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush

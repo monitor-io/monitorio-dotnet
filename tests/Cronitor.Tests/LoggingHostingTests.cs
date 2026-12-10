@@ -429,14 +429,15 @@ public class LoggingTests
         Assert.InRange(account.ToStringCalls, 1, 2); // the framework formats the message, the provider reads the value once
         Assert.Equal(1, lazy.Enumerations); // by the framework's formatter only
 
+        // SendDefaultPii is off: the IP addresses in the list are masked, the list stays a list.
         var parameters = ev.GetProperty("logentry").GetProperty("params");
         Assert.Equal(
-            """["Account(ada)",["10.0.0.1","10.0.0.2"],3,[401,403],[1,"Account(joan)",null],"LazySequence"]""",
+            """["Account(ada)",["[Filtered]","[Filtered]"],3,[401,403],[1,"Account(joan)",null],"LazySequence"]""",
             parameters.GetRawText());
 
         var extra = ev.GetProperty("extra");
         Assert.Equal("Account(ada)", extra.GetProperty("Account").GetString());
-        Assert.Equal("""["10.0.0.1","10.0.0.2"]""", extra.GetProperty("Addresses").GetRawText());
+        Assert.Equal("""["[Filtered]","[Filtered]"]""", extra.GetProperty("Addresses").GetRawText());
         Assert.Equal(3, extra.GetProperty("Tries").GetInt32());
         Assert.Equal("[401,403]", extra.GetProperty("Codes").GetRawText());
         Assert.Equal("LazySequence", extra.GetProperty("Pending").GetString());

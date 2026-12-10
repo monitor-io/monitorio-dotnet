@@ -128,6 +128,57 @@ public class LogPrivacyTests
         Assert.DoesNotContain("s-scope", ev.GetRawText());
     }
 
+    [Fact]
+    public void WithoutPersonalDataEmailAndIpAddressesInLogTextAndValuesAreMasked()
+    {
+        var fake = new FakeHttpMessageHandler();
+        using var http = new HttpClient(fake);
+        using var client = NewClient(http);
+        using var logging = LoggerFactory.Create(b => b.AddCronitor(client));
+        var logger = logging.CreateLogger("MyApp.Accounts");
+
+        logger.LogInformation("login {User} from {Address} at 12:34:56", "bob@example.com", "203.0.113.9");
+        using (logger.BeginScope(new Dictionary<string, object?> { ["Peer"] = "fe80::1" }))
+        {
+            logger.LogError(
+                new InvalidOperationException("lookup of carol@example.com failed"),
+                "sync for {User} from 10.0.0.1 failed",
+                "dave@example.com");
+        }
+
+        var ev = Event(client, fake);
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
+        Assert.Equal("login [Filtered] from [Filtered] at 12:34:56", crumb.GetProperty("message").GetString());
+        Assert.Equal("[Filtered]", crumb.GetProperty("data").GetProperty("User").GetString());
+        Assert.Equal("[Filtered]", crumb.GetProperty("data").GetProperty("Address").GetString());
+        var logEntry = ev.GetProperty("logentry");
+        Assert.Equal("sync for [Filtered] from [Filtered] failed", logEntry.GetProperty("formatted").GetString());
+        Assert.Equal("sync for {User} from [Filtered] failed", logEntry.GetProperty("message").GetString());
+        Assert.Equal("[Filtered]", logEntry.GetProperty("params")[0].GetString());
+        Assert.Equal("[Filtered]", ev.GetProperty("extra").GetProperty("User").GetString());
+        Assert.Equal("[Filtered]", ev.GetProperty("extra").GetProperty("scope").GetProperty("Peer").GetString());
+
+        // The exception is the application's own text; it is not masked.
+        Assert.Equal("lookup of carol@example.com failed", ev.GetProperty("exception").GetProperty("values")[0].GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void WithPersonalDataEmailAndIpAddressesInLogTextStay()
+    {
+        var fake = new FakeHttpMessageHandler();
+        using var http = new HttpClient(fake);
+        using var client = NewClient(http, o => o.SendDefaultPii = true);
+        using var logging = LoggerFactory.Create(b => b.AddCronitor(client));
+        var logger = logging.CreateLogger("MyApp.Accounts");
+
+        logger.LogInformation("login {User} from {Address}", "bob@example.com", "203.0.113.9");
+        logger.LogError("sync from 10.0.0.1 failed");
+
+        var ev = Event(client, fake);
+        Assert.Equal("login bob@example.com from 203.0.113.9", ev.GetProperty("breadcrumbs").GetProperty("values")[0].GetProperty("message").GetString());
+        Assert.Equal("sync from 10.0.0.1 failed", ev.GetProperty("logentry").GetProperty("formatted").GetString());
+    }
+
     internal static CronitorClient NewClient(HttpClient http, Action<CronitorOptions>? configure = null)
     {
         var options = new CronitorOptions
