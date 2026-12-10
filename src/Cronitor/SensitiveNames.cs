@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Cronitor;
 
@@ -101,6 +102,38 @@ internal static class SensitiveNames
         "dsn",
     };
 
+    // Outside a request "key" alone names a cache key, a sort key or a dictionary key. There it is
+    // a credential only on its own or after a word that says what it unlocks (api_key, x-api-key,
+    // private_key), see IsKeyName.
+    private static readonly HashSet<string> NameSegments = new(
+        Segments.Where(segment => !segment.Equals("key", StringComparison.OrdinalIgnoreCase)
+            && !segment.Equals("keys", StringComparison.OrdinalIgnoreCase)),
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> KeyQualifiers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "api",
+        "access",
+        "private",
+        "secret",
+        "auth",
+        "client",
+        "signing",
+        "encryption",
+        "master",
+        "license",
+        "shared",
+        "session",
+        "recovery",
+        "consumer",
+        "hmac",
+        "ssh",
+        "pass",
+        "app",
+        "subscription",
+        "ingest",
+    };
+
     // OAuth parameters with everyday names. They are credentials in a URL (the state value
     // protects the redirect, "refresh" carries a refresh token), and ordinary fields elsewhere.
     private static readonly HashSet<string> QueryOnlyNames = new(StringComparer.OrdinalIgnoreCase)
@@ -153,7 +186,14 @@ internal static class SensitiveNames
         }
 
         var folded = FoldFullWidth(name!);
-        return !EndsWithSegment(folded, "count") && IsCredentialName(folded);
+        if (EndsWithSegment(folded, "count"))
+        {
+            return false;
+        }
+
+        return ContainsAny(folded, Substrings)
+            || HasSegment(folded, NameSegments, checkCodePrefix: true)
+            || IsKeyName(folded);
     }
 
     /// <summary>
@@ -259,6 +299,62 @@ internal static class SensitiveNames
         return CodePrefixes.Contains(previousSegment)
             || (beforePreviousSegment is not null
                 && CodePrefixes.Contains(beforePreviousSegment + previousSegment));
+    }
+
+    // "key" or "keys" as the whole name, or as the last word after a word of KeyQualifiers.
+    private static bool IsKeyName(string name)
+    {
+        var words = Words(name);
+        if (words.Count == 0)
+        {
+            return false;
+        }
+
+        var last = words[words.Count - 1];
+        if (!last.Equals("key", StringComparison.OrdinalIgnoreCase) && !last.Equals("keys", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return words.Count == 1 || KeyQualifiers.Contains(words[words.Count - 2]);
+    }
+
+    // The words of a name, split as HasSegment splits them.
+    private static List<string> Words(string text)
+    {
+        var words = new List<string>();
+        var start = -1;
+        for (var i = 0; i <= text.Length; i++)
+        {
+            var isAlnum = i < text.Length && char.IsLetterOrDigit(text[i]);
+            if (!isAlnum)
+            {
+                if (start >= 0)
+                {
+                    words.Add(text.Substring(start, i - start));
+                    start = -1;
+                }
+
+                continue;
+            }
+
+            if (start < 0)
+            {
+                start = i;
+                continue;
+            }
+
+            var ch = text[i];
+            if (char.IsUpper(ch)
+                && (char.IsLower(text[i - 1])
+                    || (char.IsUpper(text[i - 1]) && i + 1 < text.Length && char.IsLower(text[i + 1]))))
+            {
+                words.Add(text.Substring(start, i - start));
+                start = i;
+            }
+        }
+
+        return words;
     }
 
     private static bool IsCredentialName(string folded) =>
