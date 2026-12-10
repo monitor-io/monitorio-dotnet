@@ -86,6 +86,9 @@ internal static class RequestDataFilter
         "oidc-data",
     };
 
+    // Matched anywhere in a name. Only words that do not occur inside everyday words belong here;
+    // a word that does ("sso" in "lesson", "ssn" in "className", "key" in "monkey") is matched
+    // as a whole segment instead, see SensitiveSegments.
     private static readonly string[] SensitiveSubstrings =
     {
         "password",
@@ -96,32 +99,45 @@ internal static class RequestDataFilter
         "connection_string",
         "secret",
         "token",
-        "apikey",
         "authorization",
-        "signature",
-        "session",
+        "sessionid",
         "sessid",
         "jwt",
         "bearer",
         "credential",
         "saml",
-        "sso",
         "passcode",
         "passphrase",
         "assertion",
         "verifier",
-        "recovery",
         "resetcode",
         "twofactorcode",
         "recoverycode",
-        "ticket",
         "creditcard",
         "cardnumber",
         "cvv",
         "cvc",
-        "ssn",
         "csrf",
         "xsrf",
+
+        // "key" written together with what it unlocks. With a separator or a capital letter
+        // (api_key, apiKey) the segment rule finds it.
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "authkey",
+        "passkey",
+        "sshkey",
+        "signingkey",
+        "encryptionkey",
+        "masterkey",
+        "licensekey",
+        "sharedkey",
+        "sessionkey",
+        "recoverykey",
+        "consumerkey",
+        "clientkey",
+        "hmackey",
     };
 
     private static readonly HashSet<string> SensitiveSegments = new(StringComparer.OrdinalIgnoreCase)
@@ -140,6 +156,9 @@ internal static class RequestDataFilter
         "sig",
         "signature",
         "session",
+        "sso",
+        "ticket",
+        "recovery",
         "sid",
         "otp",
         "totp",
@@ -510,9 +529,13 @@ internal static class RequestDataFilter
             return true;
         }
 
-        if (IsCodeParameterName(name)
-            || name.EndsWith("key", StringComparison.OrdinalIgnoreCase)
-            || ContainsAny(name, SensitiveSubstrings))
+        if (EndsWithSegment(name, "count"))
+        {
+            // sessionCount, signature_count: a count is a number, whatever it counts.
+            return false;
+        }
+
+        if (IsCodeParameterName(name) || ContainsAny(name, SensitiveSubstrings))
         {
             return true;
         }
@@ -824,6 +847,21 @@ internal static class RequestDataFilter
         }
 
         return new string(chars);
+    }
+
+    // Whether the name ends with the word as a segment of its own: after a separator
+    // (signature_count) or as a capitalized part (sessionCount), not as the tail of a longer
+    // word (account).
+    private static bool EndsWithSegment(string name, string word)
+    {
+        var start = name.Length - word.Length;
+        if (start <= 0 || !name.EndsWith(word, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !char.IsLetterOrDigit(name[start - 1])
+            || (char.IsUpper(name[start]) && char.IsLower(name[start - 1]));
     }
 
     private static bool IsCodeParameterName(string name) =>

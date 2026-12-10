@@ -108,6 +108,51 @@ public class SensitiveNameFilterTests : IClassFixture<FailingEndpointFixture>
     }
 
     [Theory]
+    // Harmless keys that contain a credential word inside another word.
+    [InlineData("businessName")]
+    [InlineData("className")]
+    [InlineData("classname")]
+    [InlineData("professor")]
+    [InlineData("lesson")]
+    [InlineData("association")]
+    [InlineData("possession")]
+    [InlineData("turkey")]
+    [InlineData("monkey")]
+    [InlineData("hockey")]
+    [InlineData("keyboard")]
+    [InlineData("keyword")]
+    [InlineData("keynote")]
+    // A count is a number, whatever it counts.
+    [InlineData("sessionCount")]
+    [InlineData("signature_count")]
+    // Kept before and still kept.
+    [InlineData("zipcode")]
+    [InlineData("postcode")]
+    [InlineData("countryCode")]
+    [InlineData("errorCode")]
+    [InlineData("promoCode")]
+    [InlineData("shipping")]
+    [InlineData("user_id")]
+    [InlineData("device_id")]
+    [InlineData("author_id")]
+    [InlineData("author")]
+    [InlineData("authors")]
+    [InlineData("passenger")]
+    [InlineData("passport")]
+    [InlineData("assessment")]
+    [InlineData("hotpink")]
+    [InlineData("page")]
+    [InlineData("refresh_interval")]
+    [InlineData("state_code")]
+    [InlineData("statement")]
+    public async Task AHarmlessKeyInTheQueryStringIsKept(string key)
+    {
+        var query = await _app.CapturedQueryStringAsync($"first=1&{key}=visible&last=2");
+
+        Assert.Equal($"first=1&{key}=visible&last=2", query);
+    }
+
+    [Theory]
     // An encoded URL as a value: the credential in its query is filtered, the rest stays readable.
     [InlineData(
         "next=https%3A%2F%2Fexample.test%2Freset%3Ftoken%3Dnested-secret%26page%3D2",
@@ -158,6 +203,8 @@ public class SensitiveNameFilterTests : IClassFixture<FailingEndpointFixture>
             ["state"] = "IL",
             ["refresh"] = true,
             ["nonce"] = "n-0S6_WzA2Mj",
+            ["className"] = "Algebra",
+            ["card_id"] = "still filtered: card is a whole word here",
         });
         using var response = await app.Http.PostAsync(
             "/address?state=oauth-state-value&refresh=refresh-token-value",
@@ -171,5 +218,7 @@ public class SensitiveNameFilterTests : IClassFixture<FailingEndpointFixture>
         Assert.Equal("IL", data.GetProperty("state").GetString());
         Assert.True(data.GetProperty("refresh").GetBoolean());
         Assert.Equal("[Filtered]", data.GetProperty("nonce").GetString());
+        Assert.Equal("Algebra", data.GetProperty("className").GetString());
+        Assert.Equal("[Filtered]", data.GetProperty("card_id").GetString());
     }
 }
