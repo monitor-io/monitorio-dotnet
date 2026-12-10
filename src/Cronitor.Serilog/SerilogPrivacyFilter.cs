@@ -47,9 +47,18 @@ internal static class SerilogPrivacyFilter
     /// <summary>
     /// Log text as it may leave the machine: the URLs in it lose their user and password, and
     /// their query values as <see cref="UrlFilter"/> says for <paramref name="sendDefaultPii"/>.
+    /// Without <paramref name="sendDefaultPii"/>, e-mail and IP addresses become <c>[Filtered]</c>.
     /// </summary>
-    public static string? FilterText(string? text, bool sendDefaultPii) =>
-        text is null ? null : UrlFilter.FilterText(text, sendDefaultPii);
+    public static string? FilterText(string? text, bool sendDefaultPii)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        var filtered = UrlFilter.FilterText(text, sendDefaultPii);
+        return sendDefaultPii ? filtered : PersonalDataMasker.Mask(filtered);
+    }
 
     // The value stored under a property name, a structure member or a dictionary key: of a
     // credential-like name (SensitiveNames.IsSensitive) it becomes [Filtered], rendered without

@@ -44,7 +44,8 @@ All notable changes to this project are documented in this file.
   fragment; their query values are `[Filtered]` (with `SendDefaultPii` on: only the values of
   credential-like names). The value of a property, destructured member or dictionary key with a
   credential-like name is `[Filtered]` in `logentry.params`, `extra`, breadcrumb data and the
-  rendered message.
+  rendered message. With `SendDefaultPii` off, e-mail and IP addresses in log text and property
+  values are `[Filtered]`; the text of a logged exception is not changed.
 
 ### Changed
 

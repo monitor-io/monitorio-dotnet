@@ -77,6 +77,45 @@ public class SerilogPrivacyTests
         Assert.DoesNotContain("s-ctx", raw);
     }
 
+    [Fact]
+    public void WithoutPersonalDataEmailAndIpAddressesAreMasked()
+    {
+        using var harness = new CaptureHarness();
+        using var logger = new LoggerConfiguration().WriteTo.Cronitor(harness.Client).CreateLogger();
+
+        logger.Information("login {User} from {Address} at 12:34:56", "bob@example.com", "203.0.113.9");
+        logger.ForContext("Peer", "fe80::1")
+            .Error(new InvalidOperationException("lookup of carol@example.com failed"), "sync for {User} from 10.0.0.1 failed", "dave@example.com");
+
+        var ev = harness.Event();
+        var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
+        Assert.Equal("login \"[Filtered]\" from \"[Filtered]\" at 12:34:56", crumb.GetProperty("message").GetString());
+        Assert.Equal("[Filtered]", crumb.GetProperty("data").GetProperty("User").GetString());
+        Assert.Equal("[Filtered]", crumb.GetProperty("data").GetProperty("Address").GetString());
+        var logEntry = ev.GetProperty("logentry");
+        Assert.Equal("sync for \"[Filtered]\" from [Filtered] failed", logEntry.GetProperty("formatted").GetString());
+        Assert.Equal("sync for {User} from [Filtered] failed", logEntry.GetProperty("message").GetString());
+        Assert.Equal("[Filtered]", logEntry.GetProperty("params")[0].GetString());
+        Assert.Equal("[Filtered]", ev.GetProperty("extra").GetProperty("Peer").GetString());
+
+        // The exception is the application's own text; it is not masked.
+        Assert.Equal("lookup of carol@example.com failed", ev.GetProperty("exception").GetProperty("values")[0].GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void WithPersonalDataEmailAndIpAddressesStay()
+    {
+        using var harness = new CaptureHarness(o => o.SendDefaultPii = true);
+        using var logger = new LoggerConfiguration().WriteTo.Cronitor(harness.Client).CreateLogger();
+
+        logger.Information("login {User} from {Address}", "bob@example.com", "203.0.113.9");
+        logger.Error("sync from 10.0.0.1 failed");
+
+        var ev = harness.Event();
+        Assert.Equal("login \"bob@example.com\" from \"203.0.113.9\"", ev.GetProperty("breadcrumbs").GetProperty("values")[0].GetProperty("message").GetString());
+        Assert.Equal("sync from 10.0.0.1 failed", ev.GetProperty("logentry").GetProperty("formatted").GetString());
+    }
+
     /// <summary>The event without its stack traces: their source lines are the lines of this test.</summary>
     internal static string Raw(JsonElement ev)
     {
