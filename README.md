@@ -203,7 +203,7 @@ Per-call `CaptureOptions` override values from the scope. `Monitor.CaptureExcept
 
 #### Local variables
 
-.NET cannot capture frame local variables in-process; attach context with `exception.Data["key"] = value` instead. String-keyed entries from each exception in the chain are sanitized and sent in that exception's `mechanism.data`.
+.NET cannot capture frame local variables in-process; attach context with `exception.Data["key"] = value` instead. String-keyed entries from each exception in the chain are sanitized and sent in that exception's `mechanism.data`. Less of `Exception.Data` is sent than of `extra`, because libraries fill it too: the value of a key with a credential-like name (`password`, `token`, `apiKey`, `dsn`, ...) is replaced with `[Filtered]`, also inside nested dictionaries; text passes through the scrubber for [secrets in text](#beforesend-sampling-and-unhandled-exceptions); and a value that is not a string, number, boolean, date, list or dictionary is sent as its `ToString()` text, so no property of your objects is read.
 
 Up to 1,000 events wait to be sent; more are dropped. Call `Flush` or `FlushAsync` to wait for queued events, for example before a process or a serverless handler ends. It waits at most the given time (2 seconds by default) and returns `false` if the events were not all sent by then. Disposing the client, and the end of the process, also wait up to 2 seconds.
 

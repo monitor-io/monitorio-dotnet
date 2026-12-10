@@ -56,6 +56,9 @@ All notable changes to this project are documented in this file.
 - The API key is replaced with `[Filtered]` wherever it occurs in that text and in breadcrumb
   data. A ping URL holds the key, and such a URL can reach an event through an exception
   message or through the request log of an `IHttpClientFactory` client.
+- `Exception.Data` in `mechanism.data` is filtered: the value of a key with a credential-like
+  name becomes `[Filtered]` at any depth, text values are scrubbed like messages, and an object
+  is sent as its `ToString()` text. Its public properties were sent before.
 
 ## 2.0.0
 
