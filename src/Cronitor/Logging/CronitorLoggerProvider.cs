@@ -18,7 +18,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     private const string OriginalFormatKey = "{OriginalFormat}";
     private const int MaxBreadcrumbDataEntries = 100;
 
-    private readonly CronitorClient _client;
+    private readonly Func<CronitorClient>? _resolveClient;
     private readonly CronitorLoggingOptions _options;
     private readonly string[] _ignoredCategories;
     private readonly string[] _ignoredBreadcrumbCategories;
@@ -27,6 +27,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     private readonly ConcurrentDictionary<string, ILogger> _loggers = new(StringComparer.Ordinal);
     private readonly LoggerExternalScopeProvider _fallbackScopeProvider = new();
 
+    private CronitorClient? _client;
     private IExternalScopeProvider? _scopeProvider;
     private int _disposed;
 
@@ -41,7 +42,25 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
         _categoryInterceptors = CopyInterceptors(_options.CategoryInterceptors);
     }
 
-    internal CronitorClient Client => _client;
+    /// <summary>
+    /// Creates a provider that asks for its client when the first entry needs one. A client
+    /// built by dependency injection may itself need the logger factory this provider is part
+    /// of (for its logger, or through <c>IHttpClientFactory</c>), so it cannot be resolved
+    /// while that factory is being built.
+    /// </summary>
+    internal CronitorLoggerProvider(Func<CronitorClient> resolveClient, CronitorLoggingOptions options)
+    {
+        _resolveClient = resolveClient;
+        _options = options;
+        _ignoredCategories = CopyCategories(_options.IgnoredCategories);
+        _ignoredBreadcrumbCategories = CopyCategories(_options.IgnoredBreadcrumbCategories);
+        _categoryEventFilters = CopyEventFilters(_options.CategoryEventFilters);
+        _categoryInterceptors = CopyInterceptors(_options.CategoryInterceptors);
+    }
+
+    // No lock is held while the client is resolved: the container already makes it a singleton,
+    // and a second lock here could wait on a thread that waits on the container.
+    internal CronitorClient Client => Volatile.Read(ref _client) ?? ResolveClient();
 
     internal CronitorLoggingOptions Options => _options;
 
@@ -76,6 +95,13 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
     {
         Interlocked.Exchange(ref _disposed, 1);
         _loggers.Clear();
+    }
+
+    private CronitorClient ResolveClient()
+    {
+        var client = _resolveClient!();
+        Volatile.Write(ref _client, client);
+        return client;
     }
 
     private static string[] CopyCategories(IReadOnlyList<string>? categories)
@@ -209,11 +235,18 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
     private sealed class CronitorLogger : ILogger
     {
+        // The Generic Host's own category, and the ids of the two entries it writes when a
+        // BackgroundService throws: "BackgroundService failed" and the notice that the host stops.
+        private const string HostCategory = "Microsoft.Extensions.Hosting.Internal.Host";
+        private const int BackgroundServiceFaulted = 9;
+        private const int BackgroundServiceStoppingHost = 10;
+
         private readonly CronitorLoggerProvider _provider;
         private readonly string _categoryName;
         private readonly bool _ignoreBreadcrumbs;
         private readonly Func<LogLevel, Exception?, bool>? _categoryEventFilter;
         private readonly Action<CronitorClient, LogLevel, EventId, Exception?>? _categoryInterceptor;
+        private readonly bool _isHostCategory;
 
         public CronitorLogger(
             CronitorLoggerProvider provider,
@@ -227,6 +260,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             _ignoreBreadcrumbs = ignoreBreadcrumbs;
             _categoryEventFilter = categoryEventFilter;
             _categoryInterceptor = categoryInterceptor;
+            _isHostCategory = string.Equals(categoryName, HostCategory, StringComparison.Ordinal);
         }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull =>
@@ -292,17 +326,25 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             CronitorLoggingSuppression.Enter();
             try
             {
-                var formatted = FormatMessage(state, exception, formatter);
+                var sendDefaultPii = _provider.Client.Options.SendDefaultPii;
+                var formatted = LogValues.FilterText(FormatMessage(state, exception, formatter), sendDefaultPii);
                 ExtractState(state, out var template, out var properties, out var paramValues);
+                template = LogValues.FilterText(template, sendDefaultPii);
+                if (FilterValues(properties, paramValues, sendDefaultPii) && template is not null && paramValues is not null)
+                {
+                    // The formatted text holds the value of a credential-like name. Render it
+                    // again from the filtered values; when that fails, send the template.
+                    formatted = LogValues.Render(template, paramValues) ?? template;
+                }
 
                 if (captureEvent)
                 {
-                    CaptureEvent(logLevel, eventId, exception, formatted, template, properties, paramValues);
+                    CaptureEvent(logLevel, eventId, exception, formatted, template, properties, paramValues, sendDefaultPii);
                 }
 
                 if (addBreadcrumb)
                 {
-                    AddBreadcrumb(logLevel, formatted, template, exception, properties);
+                    AddBreadcrumb(logLevel, formatted, template, exception, properties, sendDefaultPii);
                 }
             }
             catch (Exception)
@@ -313,6 +355,38 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             {
                 CronitorLoggingSuppression.Exit();
             }
+        }
+
+        // The values of the entry as they may leave the machine. properties and paramValues hold
+        // the same values in the same order. Returns whether the value of a credential-like name
+        // was filtered: the formatted text then holds it.
+        private static bool FilterValues(
+            List<KeyValuePair<string, object?>>? properties,
+            List<object?>? paramValues,
+            bool sendDefaultPii)
+        {
+            if (properties is null)
+            {
+                return false;
+            }
+
+            var sensitive = false;
+            for (var i = 0; i < properties.Count; i++)
+            {
+                var value = LogValues.FilterNamed(properties[i].Key, properties[i].Value, sendDefaultPii);
+                sensitive |= ReferenceEquals(value, SensitiveNames.Filtered) && properties[i].Value is not null
+                    && !ReferenceEquals(properties[i].Value, SensitiveNames.Filtered);
+                if (!ReferenceEquals(value, properties[i].Value))
+                {
+                    properties[i] = new KeyValuePair<string, object?>(properties[i].Key, value);
+                    if (paramValues is not null && i < paramValues.Count)
+                    {
+                        paramValues[i] = value;
+                    }
+                }
+            }
+
+            return sensitive;
         }
 
         private bool ShouldCaptureEvent(LogLevel logLevel)
@@ -330,6 +404,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
             return _categoryEventFilter is null || _categoryEventFilter(logLevel, exception);
         }
+
+        // An exception the application logs was caught by the application. This one was caught by
+        // nobody: the host logs it because a BackgroundService let it escape.
+        private bool IsBackgroundServiceCrash(EventId eventId) =>
+            _isHostCategory && eventId.Id is BackgroundServiceFaulted or BackgroundServiceStoppingHost;
 
         private bool ShouldAddBreadcrumb(LogLevel logLevel)
         {
@@ -349,7 +428,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             string? formatted,
             string? template,
             List<KeyValuePair<string, object?>>? properties,
-            List<object?>? paramValues)
+            List<object?>? paramValues,
+            bool sendDefaultPii)
         {
             if (exception is null
                 && (!_provider.Options.CaptureMessagesWithoutException
@@ -384,7 +464,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 }
             }
 
-            var scopeData = ReadScopeProperties();
+            var scopeData = LogValues.Filter(ReadScopeProperties(), sendDefaultPii) as Dictionary<string, object?>;
             if (scopeData is { Count: > 0 })
             {
                 extra ??= new Dictionary<string, object?>();
@@ -419,7 +499,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                     monitor: null,
                     environment: null,
                     CronitorClient.LoggerMechanism,
-                    handled: true,
+                    handled: !IsBackgroundServiceCrash(eventId),
                     logger: _categoryName,
                     logEntry: logEntry);
             }
@@ -440,7 +520,8 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             string? formatted,
             string? template,
             Exception? exception,
-            List<KeyValuePair<string, object?>>? properties)
+            List<KeyValuePair<string, object?>>? properties,
+            bool sendDefaultPii)
         {
             Dictionary<string, string>? data = null;
             if (properties is { Count: > 0 })
@@ -458,7 +539,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                         break;
                     }
 
-                    var text = FormatValue(entry.Value);
+                    var text = LogValues.Format(entry.Value);
                     if (text is not null)
                     {
                         data ??= new Dictionary<string, string>();
@@ -471,7 +552,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                 ? formatted!
                 : !string.IsNullOrEmpty(template)
                     ? template!
-                    : (exception?.Message ?? string.Empty);
+                    : (LogValues.FilterText(exception?.Message, sendDefaultPii) ?? string.Empty);
             if (message.Length == 0 && (data is null || data.Count == 0))
             {
                 return;
@@ -502,7 +583,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                                     if (!string.IsNullOrEmpty(pair.Key) && pair.Key != OriginalFormatKey)
                                     {
                                         state.Data ??= new Dictionary<string, object?>();
-                                        state.Data[pair.Key] = pair.Value;
+                                        state.Data[pair.Key] = LogValues.Convert(pair.Value);
                                     }
                                 }
                             }
@@ -632,10 +713,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                         continue;
                     }
 
+                    var value = LogValues.Convert(pair.Value);
                     properties ??= new List<KeyValuePair<string, object?>>();
-                    properties.Add(pair);
+                    properties.Add(new KeyValuePair<string, object?>(pair.Key, value));
                     paramValues ??= new List<object?>();
-                    paramValues.Add(pair.Value);
+                    paramValues.Add(value);
                 }
 
                 return;
@@ -657,10 +739,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                             continue;
                         }
 
+                        var value = LogValues.Convert(pair.Value);
                         properties ??= new List<KeyValuePair<string, object?>>();
-                        properties.Add(pair);
+                        properties.Add(new KeyValuePair<string, object?>(pair.Key, value));
                         paramValues ??= new List<object?>();
-                        paramValues.Add(pair.Value);
+                        paramValues.Add(value);
                     }
                 }
                 catch (Exception)
@@ -697,28 +780,6 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             }
         }
 
-        private static string? FormatValue(object? value)
-        {
-            if (value is null)
-            {
-                return null;
-            }
-
-            if (value is string text)
-            {
-                return text;
-            }
-
-            try
-            {
-                return Convert.ToString(value, CultureInfo.InvariantCulture);
-            }
-            catch (Exception)
-            {
-                return null;
-            }
-        }
-
         private static CaptureLevel MapCaptureLevel(LogLevel logLevel) => logLevel switch
         {
             LogLevel.Critical => CaptureLevel.Fatal,
@@ -748,15 +809,27 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 }
 
 /// <summary>
-/// Thread-local suppression counter preventing SDK log output and re-entrant captures from
-/// triggering nested <see cref="CronitorLoggerProvider"/> captures or breadcrumbs.
+/// Keeps SDK log output, re-entrant captures and anything logged while an error event, a ping or a
+/// Monitor API call is being sent from triggering <see cref="CronitorLoggerProvider"/> captures or breadcrumbs.
 /// </summary>
 internal static class CronitorLoggingSuppression
 {
+    // Set for the transport worker's whole flow. It follows the send through await and into the
+    // HttpClient's handlers, where a thread-local counter would be lost at the first await.
+    private static readonly AsyncLocal<bool> SendingEvents = new();
+
     [ThreadStatic]
     private static int _depth;
 
-    public static bool IsSuppressed => _depth > 0;
+    public static bool IsSuppressed => _depth > 0 || SendingEvents.Value;
+
+    /// <summary>
+    /// Marks the current async flow as one that sends error events, a ping or a Monitor API
+    /// call. A handler of the application's HttpClient that logs a failed send would otherwise
+    /// turn every failure into a new event, and every new event into another failed send; and
+    /// the request line it logs for a ping holds the API key.
+    /// </summary>
+    public static void EnterSendFlow() => SendingEvents.Value = true;
 
     public static void Enter() => _depth++;
 

@@ -19,6 +19,16 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>cronitor;monitoring;cron;heartbeat;telemetry</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+
+    <!--
+      Symbols and SourceLink: a .snupkg with portable PDBs is packed beside the .nupkg, the PDBs
+      map each file to its commit on GitHub, and the package records the commit it was built from.
+      SourceLink is part of the .NET SDK (8 and later) and reads the local .git directory only.
+    -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>

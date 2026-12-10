@@ -155,7 +155,7 @@ public class TransportTests
             },
         };
 
-        var contextOnly = System.Text.Json.JsonDocument.Parse(Envelope.EventBytes(Event(500, 10))).RootElement;
+        var contextOnly = System.Text.Json.JsonDocument.Parse(Envelope.EventBytes(Event(100, 10))).RootElement;
         var frame = contextOnly.GetProperty("exception").GetProperty("values")[0].GetProperty("stacktrace").GetProperty("frames")[0];
         Assert.False(frame.TryGetProperty("pre_context", out _));
         Assert.Equal(new string('e', 10), contextOnly.GetProperty("extra").GetProperty("big").GetString());
@@ -167,8 +167,82 @@ public class TransportTests
         Assert.Equal(20, trimmed.GetProperty("exception").GetProperty("values")[0].GetProperty("stacktrace").GetProperty("frames").GetArrayLength());
         Assert.False(trimmed.GetProperty("extra").TryGetProperty("big", out _));
         Assert.Equal(
-            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 900 KB",
+            "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 200 KB",
             trimmed.GetProperty("extra").GetProperty("_trimmed").GetString());
+    }
+
+    [Fact]
+    public void Events_are_trimmed_to_a_size_the_server_queues_and_stores()
+    {
+        // The server puts the gzipped, base64-encoded event into one queue message of 240 KiB,
+        // drops what does not fit while still answering 200, and stores at most 256 KiB.
+        const int serverQueueMessage = 240 * 1024;
+        Assert.Equal(200 * 1024, Envelope.MaxEventBytes);
+
+        using var harness = new CaptureHarness();
+        var random = new Random(7);
+        string Blob(int length)
+        {
+            const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            var text = new System.Text.StringBuilder(length);
+            for (var i = 0; i < length; i++)
+            {
+                text.Append(alphabet[random.Next(alphabet.Length)]);
+            }
+
+            return text.ToString();
+        }
+
+        // 1: about 400 KB of compressible extra, with breadcrumbs and a custom context.
+        for (var i = 0; i < 20; i++)
+        {
+            harness.Client.AddBreadcrumb("step " + i, category: "limits");
+        }
+
+        harness.Client.SetContext("order", new Dictionary<string, object?> { ["id"] = 1001 });
+        var rows = new Dictionary<string, object?>();
+        for (var i = 0; i < 100; i++)
+        {
+            rows["row" + i] = string.Concat(Enumerable.Repeat($"order {i} line item quantity 2 price 49.95 status pending; ", 70));
+        }
+
+        harness.Client.CaptureException(new InvalidOperationException("compressible extra"), new CaptureOptions { Extra = rows });
+
+        // 2: about 480 KB of values that compress badly (ids, hashes, tokens), as extra.
+        var blobs = Enumerable.Range(0, 120).Select(_ => Blob(4000)).ToList();
+        harness.Client.CaptureException(
+            new InvalidOperationException("incompressible extra"),
+            new CaptureOptions { Extra = new Dictionary<string, object?> { ["Blobs"] = blobs } });
+
+        // 3: the same values as request data on a pushed scope.
+        using (harness.Client.PushScope())
+        {
+            harness.Client.ConfigureScope(s => s.Request = new CronitorRequest { Url = "https://api.example.com/upload", Method = "POST", Data = blobs });
+            harness.Client.CaptureException(new InvalidOperationException("incompressible request data"));
+        }
+
+        var envelopes = harness.Envelopes();
+        Assert.Equal(3, envelopes.Count);
+        Assert.All(envelopes, envelope =>
+        {
+            Assert.InRange(envelope.PayloadBytes, 1, Envelope.MaxEventBytes);
+            Assert.InRange(Convert.ToBase64String(envelope.Request.Bytes!).Length, 1, serverQueueMessage - (16 * 1024));
+            Assert.Equal(1001, envelope.Event.GetProperty("contexts").GetProperty("order").GetProperty("id").GetInt32());
+            Assert.EndsWith(": event over 200 KB", envelope.Event.GetProperty("extra").GetProperty("_trimmed").GetString());
+        });
+
+        // Dropping extra is enough for the first two, so their breadcrumbs stay.
+        Assert.Contains("extra dropped", envelopes[0].Event.GetProperty("extra").GetProperty("_trimmed").GetString());
+        Assert.False(envelopes[0].Event.GetProperty("extra").TryGetProperty("row0", out _));
+        Assert.Equal(20, envelopes[0].Event.GetProperty("breadcrumbs").GetProperty("values").GetArrayLength());
+        Assert.Contains("extra dropped", envelopes[1].Event.GetProperty("extra").GetProperty("_trimmed").GetString());
+        Assert.Equal(20, envelopes[1].Event.GetProperty("breadcrumbs").GetProperty("values").GetArrayLength());
+
+        // Breadcrumbs come before request details in the trim order, so the third loses both.
+        Assert.Contains("breadcrumbs dropped; request details dropped", envelopes[2].Event.GetProperty("extra").GetProperty("_trimmed").GetString());
+        var request = envelopes[2].Event.GetProperty("request");
+        Assert.Equal("https://api.example.com/upload", request.GetProperty("url").GetString());
+        Assert.False(request.TryGetProperty("data", out _));
     }
 
     private sealed class GatedHandler : HttpMessageHandler
