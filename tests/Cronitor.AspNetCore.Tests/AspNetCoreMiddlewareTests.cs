@@ -21,6 +21,15 @@ public sealed class TestOrdersController : ControllerBase
     [HttpPost("{id:int}/explode")]
     public IActionResult Explode(int id) =>
         throw new InvalidOperationException($"mvc order {id} exploded");
+
+    [HttpGet("{id:int}/review")]
+    public IActionResult Review(int id, [FromServices] CronitorClient client)
+    {
+        client.SetTag("order", $"o-{id}");
+        client.AddBreadcrumb($"order {id} reviewed", category: "orders");
+        client.CaptureMessage($"order {id} needs review", new CaptureOptions { Level = CaptureLevel.Warning });
+        return Ok(id);
+    }
 }
 
 public sealed class ConventionalHomeController : Controller
@@ -173,6 +182,114 @@ public class AspNetCoreMiddlewareTests
         // Captured manually then rethrown: deduplicated to a single event.
         Assert.Equal("GET /items/{id:int}/capture-and-throw", envelopes[2].Event.GetProperty("transaction").GetString());
         Assert.Equal("once 5", Assert.Single(envelopes[2].Exceptions.EnumerateArray()).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public async Task MessageCapturedInMinimalApiEndpointCarriesRequestTagAndBreadcrumbWithoutPii()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.MapGet("/reports/{id:int}/notice", (int id, CronitorClient client) =>
+                {
+                    client.SetTag("report", $"r-{id}");
+                    client.AddBreadcrumb($"report {id} loaded", category: "reports");
+                    client.CaptureMessage($"report {id} is stale", new CaptureOptions { Level = CaptureLevel.Warning });
+                    return Results.Ok(id);
+                });
+            });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/reports/7/notice?page=2&token=t1");
+        request.Headers.TryAddWithoutValidation("User-Agent", "CronitorTest/1.0");
+        request.Headers.TryAddWithoutValidation("Cookie", "session_id=cookie-secret");
+        request.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.5");
+        using var response = await app.Http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await app.Http.GetAsync("/reports/8/notice")).StatusCode);
+
+        // One event for each request, and it is a message: no exception, no mechanism, no stack trace.
+        var envelopes = app.Harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+        var ev = envelopes[0].Event;
+        Assert.Equal("report 7 is stale", ev.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.Equal("warning", ev.GetProperty("level").GetString());
+        Assert.False(ev.TryGetProperty("exception", out _));
+        Assert.DoesNotContain("mechanism", ev.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("stacktrace", ev.GetRawText(), StringComparison.Ordinal);
+
+        // The request data an error event of this request carries.
+        Assert.Equal("GET /reports/{id:int}/notice", ev.GetProperty("transaction").GetString());
+        var req = ev.GetProperty("request");
+        Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/reports/7/notice", req.GetProperty("url").GetString());
+        Assert.Equal("GET", req.GetProperty("method").GetString());
+        Assert.Equal("page=2&token=[Filtered]", req.GetProperty("query_string").GetString());
+        Assert.Equal("CronitorTest/1.0", req.GetProperty("headers").GetProperty("User-Agent").GetString());
+        Assert.False(string.IsNullOrEmpty(envelopes[0].Tag("RequestId")));
+
+        Assert.Equal("r-7", envelopes[0].Tag("report"));
+        var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        var httpCrumb = Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
+        Assert.Equal("GET /reports/7/notice", httpCrumb.GetProperty("message").GetString());
+        Assert.Single(crumbs, c => c.GetProperty("message").GetString() == "report 7 loaded");
+
+        // PII defaults: no user, no cookies, no client address.
+        Assert.False(ev.TryGetProperty("user", out _));
+        Assert.False(req.TryGetProperty("cookies", out _));
+        Assert.False(req.GetProperty("headers").TryGetProperty("Cookie", out _));
+        Assert.False(req.GetProperty("headers").TryGetProperty("X-Forwarded-For", out _));
+        Assert.False(req.GetProperty("env").TryGetProperty("REMOTE_ADDR", out _));
+        Assert.DoesNotContain("cookie-secret", ev.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.5", ev.GetRawText(), StringComparison.Ordinal);
+
+        // The next request starts clean: it has its own tag and none of the first one's breadcrumbs.
+        var next = envelopes[1];
+        Assert.Equal("report 8 is stale", next.Event.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.EndsWith("/reports/8/notice", next.Event.GetProperty("request").GetProperty("url").GetString());
+        Assert.False(next.Event.GetProperty("request").TryGetProperty("query_string", out _));
+        Assert.Equal("r-8", next.Tag("report"));
+        Assert.NotEqual(envelopes[0].Tag("RequestId"), next.Tag("RequestId"));
+        var nextCrumbs = next.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Equal("GET /reports/8/notice", Assert.Single(nextCrumbs, c => c.GetProperty("category").GetString() == "http").GetProperty("message").GetString());
+        Assert.DoesNotContain(nextCrumbs, c => c.GetProperty("message").GetString() == "report 7 loaded");
+    }
+
+    [Fact]
+    public async Task MessageCapturedInMvcControllerActionCarriesRouteRequestTagAndBreadcrumbWithoutPii()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b => b.Services.AddControllers().AddApplicationPart(typeof(TestOrdersController).Assembly),
+            configureApp: web => web.MapControllers());
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/mvc/orders/19/review?page=3");
+        request.Headers.TryAddWithoutValidation("Cookie", "session_id=cookie-secret");
+        request.Headers.TryAddWithoutValidation("X-Real-IP", "203.0.113.5");
+        using var response = await app.Http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var envelope = Assert.Single(app.Harness.Envelopes());
+        var ev = envelope.Event;
+        Assert.Equal("order 19 needs review", ev.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.Equal("warning", ev.GetProperty("level").GetString());
+        Assert.False(ev.TryGetProperty("exception", out _));
+        Assert.DoesNotContain("mechanism", ev.GetRawText(), StringComparison.Ordinal);
+
+        Assert.Equal("GET /mvc/orders/{id:int}/review", ev.GetProperty("transaction").GetString());
+        Assert.Equal("TestOrders", envelope.Tag("route.controller"));
+        Assert.Equal("Review", envelope.Tag("route.action"));
+        var req = ev.GetProperty("request");
+        Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/mvc/orders/19/review", req.GetProperty("url").GetString());
+        Assert.Equal("GET", req.GetProperty("method").GetString());
+        Assert.Equal("page=3", req.GetProperty("query_string").GetString());
+
+        Assert.Equal("o-19", envelope.Tag("order"));
+        var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
+        Assert.Single(crumbs, c => c.GetProperty("message").GetString() == "order 19 reviewed");
+
+        Assert.False(ev.TryGetProperty("user", out _));
+        Assert.False(req.TryGetProperty("cookies", out _));
+        Assert.DoesNotContain("cookie-secret", ev.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.5", ev.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
