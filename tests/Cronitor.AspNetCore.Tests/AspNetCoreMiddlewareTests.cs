@@ -750,6 +750,67 @@ public class AspNetCoreMiddlewareTests
     }
 
     [Fact]
+    public async Task MessagesCapturedAfterAwaitInConcurrentRequestsKeepTheirOwnRequestTagAndBreadcrumb()
+    {
+        var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredCount = 0;
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.MapGet("/rooms/{name}/notice", async (string name, CronitorClient client) =>
+                {
+                    client.SetTag("room", name);
+                    client.AddBreadcrumb($"entered-{name}", category: "rooms");
+
+                    if (Interlocked.Increment(ref enteredCount) == 2)
+                    {
+                        bothEntered.TrySetResult();
+                    }
+
+                    // Both requests are in flight here. Each one resumes on a thread-pool thread.
+                    await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await Task.Delay(10);
+                    client.CaptureMessage($"notice-{name}", new CaptureOptions { Level = CaptureLevel.Warning });
+                    return Results.Ok(name);
+                });
+            });
+
+        var responses = await Task.WhenAll(
+            app.Http.GetAsync("/rooms/alpha/notice?seat=1"),
+            app.Http.GetAsync("/rooms/beta/notice?seat=2"));
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+
+        var envelopes = app.Harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+
+        foreach (var (name, other, seat) in new[] { ("alpha", "beta", "1"), ("beta", "alpha", "2") })
+        {
+            var envelope = Assert.Single(
+                envelopes,
+                e => e.Event.GetProperty("message").GetProperty("formatted").GetString() == $"notice-{name}");
+            var ev = envelope.Event;
+            Assert.Equal("warning", ev.GetProperty("level").GetString());
+            Assert.False(ev.TryGetProperty("exception", out _));
+
+            Assert.Equal("GET /rooms/{name}/notice", ev.GetProperty("transaction").GetString());
+            var req = ev.GetProperty("request");
+            Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/rooms/{name}/notice", req.GetProperty("url").GetString());
+            Assert.Equal("GET", req.GetProperty("method").GetString());
+            Assert.Equal($"seat={seat}", req.GetProperty("query_string").GetString());
+
+            Assert.Equal(name, envelope.Tag("room"));
+            var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+            var httpCrumb = Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
+            Assert.Equal($"GET /rooms/{name}/notice", httpCrumb.GetProperty("message").GetString());
+            Assert.Single(crumbs, c => c.GetProperty("message").GetString() == $"entered-{name}");
+            Assert.DoesNotContain(crumbs, c => c.GetProperty("message").GetString() == $"entered-{other}");
+        }
+
+        Assert.NotEqual(envelopes[0].Tag("RequestId"), envelopes[1].Tag("RequestId"));
+    }
+
+    [Fact]
     public async Task ProxyPiiHeadersSensitiveNamesRefererAndAnonymousClaimsUserFiltering()
     {
         static void MapEndpoints(WebApplication web)
