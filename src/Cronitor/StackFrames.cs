@@ -24,6 +24,10 @@ internal static class StackFrames
     // A lambda (<Run>b__4_0) or a local function (<Run>g__Helper|4_0) of the method named in brackets.
     private static readonly Regex GeneratedMethod = new(@"^<(?<method>.+)>(?<kind>[bg])__(?<name>[^|]*)", RegexOptions.CultureInvariant);
 
+    // What follows b__ in a lambda's name: <method ordinal>_<lambda ordinal>, or the lambda ordinal
+    // alone when the lambda lives in a closure class. Hot reload adds #<generation> to either number.
+    private static readonly Regex LambdaOrdinal = new(@"^(?:\d+(?:#\d+)?_)?(?<ordinal>\d+)(?:#\d+)?$", RegexOptions.CultureInvariant);
+
     private static readonly string[] HiddenTypes =
     {
         "System.Runtime.CompilerServices.TaskAwaiter",
@@ -172,7 +176,19 @@ internal static class StackFrames
         return described;
     }
 
-    private static string SourceName(string method)
+    /// <summary>
+    /// The name a frame gets for a compiler-generated method: <c>Run { &lt;lambda_2&gt; }</c> for a
+    /// lambda of <c>Run</c>, <c>Run { Helper }</c> for its local function <c>Helper</c>.
+    /// </summary>
+    /// <remarks>
+    /// The server groups events by the module and function of the in-app frames, so each lambda of a
+    /// method needs a name of its own: a minimal-API application declares every handler in one
+    /// method. The number is the one the compiler gives the lambda within its method (lambdas and
+    /// local functions share one count). It does not depend on the target framework or on the
+    /// other members of the type. It changes when a lambda or a local function is added to or
+    /// removed from the same method ahead of it.
+    /// </remarks>
+    internal static string SourceName(string method)
     {
         var generated = GeneratedMethod.Match(method);
         if (!generated.Success)
@@ -180,7 +196,18 @@ internal static class StackFrames
             return method;
         }
 
-        var inner = generated.Groups["kind"].Value == "b" ? "<lambda>" : generated.Groups["name"].Value;
+        var name = generated.Groups["name"].Value;
+        string inner;
+        if (generated.Groups["kind"].Value == "g")
+        {
+            inner = name;
+        }
+        else
+        {
+            var ordinal = LambdaOrdinal.Match(name);
+            inner = ordinal.Success ? $"<lambda_{ordinal.Groups["ordinal"].Value}>" : "<lambda>";
+        }
+
         return $"{SourceName(generated.Groups["method"].Value)} {{ {inner} }}";
     }
 

@@ -12,20 +12,61 @@ All notable changes to this project are documented in this file.
 - Default `runtime`, `os` and `app` contexts on every error event.
 - Global exception hooks (`AppDomain.CurrentDomain.UnhandledException` with a 2-second flush and
   `TaskScheduler.UnobservedTaskException`) controlled by `CronitorOptions.CaptureUnhandledExceptions`.
+  An unobserved task exception is sent as the exception the task threw, one event for each when
+  the runtime's `AggregateException` holds several (at most 10), so its title and culprit are
+  those of the real error.
+  Events from the hooks and from a failed `JobAsync` / `Job` carry the scope that was active
+  where the exception was thrown, also after `await` has left that `PushScope`; the client that
+  holds the hooks records it in an `AppDomain.FirstChanceException` handler.
 - `CronitorOptions.BeforeSend` (`CronitorEvent`) to inspect, modify or drop events before delivery.
 - `CronitorOptions.SampleRate` (`0.0`–`1.0`) applied per event before `BeforeSend`.
 - `CronitorOptions.MaxBreadcrumbs`, `InAppInclude`, `InAppExclude` and `SendDefaultPii`.
+  `SendDefaultPii` is a switch for framework integrations; nothing in this package reads it.
+- A symbol package (`.snupkg`) with SourceLink, and the source commit in the package metadata,
+  so a debugger can step into the SDK's source.
 - String-keyed `Exception.Data` entries sent in each exception's `mechanism.data`.
 - Automatic `release` (`<entry assembly>@<version>`) and `environment` (`DOTNET_ENVIRONMENT`,
   `ASPNETCORE_ENVIRONMENT`, `"production"`) detection for error events only.
 
 ### Changed
 
+- Every error event now has an `environment`. Without `CronitorOptions.Environment` and
+  `CRONITOR_ENVIRONMENT`, 2.0.0 sent none; this version sends `DOTNET_ENVIRONMENT` or
+  `ASPNETCORE_ENVIRONMENT` when one is set and `production` otherwise. Events of an application
+  that sets none of these move from "no environment" to `production`, which changes how they
+  are filtered and counted per environment. Set `Environment` to choose another name.
+- A stack frame of a lambda is named `Method { <lambda_N> }` (it was `Method { <lambda> }`), where
+  `N` is the number the compiler gives the lambda within its method. Cronitor groups errors by
+  the module and function of the in-app frames, so with one name for every lambda the errors of
+  all minimal-API handlers of one exception type landed in one group. Errors thrown in a lambda
+  start a new group once after the upgrade. Adding or removing a lambda in a method renumbers
+  the lambdas after it in that method.
+- An error event over 200 KB of JSON is trimmed until it fits (it was 900 KB). The server answers
+  200 for a larger event but does not keep it: the event has to fit one 240 KiB queue message
+  after gzip and base64, and at most 256 KiB of it are stored.
 - Duplicate `Exception` instances and the exceptions they contain (inner exceptions and
   `AggregateException` members) are dropped across all capture paths (manual, jobs and hooks).
 - Stack frame `in_app` classification checks the declaring assembly rather than namespace so runtime
   frames such as `Interop.ThrowExceptionForIoErrno` are marked not in-app.
 - Envelope trimming drops breadcrumbs and request data/cookies/headers before cutting stack frames.
+- Exception messages, captured messages and breadcrumb messages are scrubbed before an event is
+  queued: the token after `Bearer` or `Basic`, the user and password of a URL and the value of
+  `name=value` or `name: value` with a credential-like name become `[Filtered]`. The server
+  removed these already; now they do not leave the machine.
+- The API key is replaced with `[Filtered]` wherever it occurs in that text and in breadcrumb
+  data. A ping URL holds the key, and such a URL can reach an event through an exception
+  message or through the request log of an `IHttpClientFactory` client.
+- `Exception.Data` in `mechanism.data` is filtered: the value of a key with a credential-like
+  name becomes `[Filtered]` at any depth, text values are scrubbed like messages, and an object
+  is sent as its `ToString()` text. Its public properties were sent before.
+- The `message` of the `fail` and `complete` pings of `JobAsync` / `Job` (the exception message
+  and the return value) is scrubbed like event text before it is put in the ping URL. A
+  `PingOptions.Message` set by the application is sent as given.
+- Responses are read with a size limit. The body of a ping response is not read, nor that of
+  the response to an error event sent through an `HttpClient` you pass in. A Monitor API
+  answer over 32 MB fails the call with `HttpRequestException`, and of an error answer the first
+  64 KB are kept. Before, a server that answered with an endless body was read until memory ran
+  out.
 
 ## 2.0.0
 

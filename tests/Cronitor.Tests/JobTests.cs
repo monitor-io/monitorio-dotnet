@@ -24,7 +24,7 @@ public class JobTests
 
         var result = await client.JobAsync(Key, async () =>
         {
-            await Task.Delay(20);
+            await Task.Delay(50);
             return 42;
         });
 
@@ -47,8 +47,9 @@ public class JobTests
         var metric = Assert.Single(complete.QueryValues("metric"));
         Assert.StartsWith("duration:", metric);
         var duration = double.Parse(metric["duration:".Length..], CultureInfo.InvariantCulture);
-        // The job waits 20 ms; the wall-clock difference can round to a few microseconds less.
-        Assert.InRange(duration, 0.019, 30);
+        // The job waits 50 ms. The reported duration can be a few milliseconds less: the clock
+        // behind it counts whole milliseconds and a timer may fire early.
+        Assert.InRange(duration, 0.04, 30);
     }
 
     [Fact]

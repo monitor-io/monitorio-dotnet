@@ -210,7 +210,10 @@ public sealed partial class CronitorClient
         }
 
         var binding = new CaptureOptions { Series = series };
-        SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
+        using (EnterScopeAtThrow(exception))
+        {
+            SendException(exception, binding, key, options.Environment, JobMechanism, handled: false);
+        }
 
         await FlushAsync(IngestTransport.DefaultFlushTimeout).ConfigureAwait(false);
     }
@@ -220,7 +223,14 @@ public sealed partial class CronitorClient
         try
         {
             var message = read(source);
-            if (message is null || message.Length <= MaxPingMessageLength)
+            if (message is null)
+            {
+                return null;
+            }
+
+            // The message is part of the ping URL, which proxies and access logs record.
+            message = TextScrubber.Scrub(message);
+            if (message.Length <= MaxPingMessageLength)
             {
                 return message;
             }
