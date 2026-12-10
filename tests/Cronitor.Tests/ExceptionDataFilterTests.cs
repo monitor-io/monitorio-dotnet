@@ -40,7 +40,7 @@ public class ExceptionDataFilterTests
         Assert.Equal("*/*", request.GetProperty("headers").GetProperty("Accept").GetString());
         Assert.Equal(1, request.GetProperty("attempts")[0].GetInt32());
         Assert.Equal("[Filtered]", request.GetProperty("attempts")[1].GetProperty("session_id").GetString());
-        var raw = ev.GetRawText();
+        var raw = EventScrubbingTests.WithoutStackTraces(ev);
         Assert.DoesNotContain("hunter2", raw);
         Assert.DoesNotContain("tok-", raw);
         Assert.DoesNotContain("pw-note", raw);
@@ -67,7 +67,7 @@ public class ExceptionDataFilterTests
         Assert.Equal("https://[Filtered]@partner.example/x", data.GetProperty("endpoint").GetString());
         Assert.Equal("2026-01-02T03:04:05.0000000Z", data.GetProperty("when").GetString());
         Assert.Equal(0, account.Reads);
-        var raw = ev.GetRawText();
+        var raw = EventScrubbingTests.WithoutStackTraces(ev);
         Assert.DoesNotContain("bob@example.com", raw);
         Assert.DoesNotContain("hunter2", raw);
         Assert.DoesNotContain("tok-record", raw);
