@@ -90,6 +90,10 @@ internal static class RequestDataFilter
     {
         "password",
         "passwd",
+        "pwd",
+        "nonce",
+        "connectionstring",
+        "connection_string",
         "secret",
         "token",
         "apikey",
@@ -146,7 +150,19 @@ internal static class RequestDataFilter
         "ssn",
         "csrf",
         "xsrf",
+        "cc",
+        "dsn",
     };
+
+    // OAuth parameters with everyday names. They are credentials in a URL (the state value
+    // protects the redirect, "refresh" carries a refresh token), and ordinary fields in a body.
+    private static readonly HashSet<string> SensitiveQueryOnlyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "state",
+        "refresh",
+    };
+
+    private const int MaxNestedUrlDepth = 3;
 
     private static readonly HashSet<string> SensitiveCodePrefixes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -202,7 +218,9 @@ internal static class RequestDataFilter
         "pwd",
     };
 
-    public static string? FilterQueryString(string? rawQuery)
+    public static string? FilterQueryString(string? rawQuery) => FilterQueryString(rawQuery, depth: 0);
+
+    private static string? FilterQueryString(string? rawQuery, int depth)
     {
         if (string.IsNullOrEmpty(rawQuery))
         {
@@ -227,9 +245,13 @@ internal static class RequestDataFilter
             {
                 var rawKey = part.Substring(0, eq);
                 var decodedKey = TryUrlDecode(rawKey);
-                if (IsSensitiveParameterName(decodedKey))
+                if (IsSensitiveParameterName(decodedKey, inQuery: true))
                 {
                     sb.Append(rawKey).Append('=').Append(FilteredValue);
+                }
+                else if (FilterNestedUrl(part.Substring(eq + 1), depth) is { } filteredValue)
+                {
+                    sb.Append(rawKey).Append('=').Append(filteredValue);
                 }
                 else
                 {
@@ -251,6 +273,47 @@ internal static class RequestDataFilter
         }
 
         return sb.ToString();
+    }
+
+    // A value that is itself a URL with a query (ReturnUrl=%2Freset%3Ftoken%3D...): filters that
+    // query too. Returns the value to send, encoded again, or null when there is nothing to filter,
+    // so that an ordinary value is sent exactly as it arrived.
+    private static string? FilterNestedUrl(string rawValue, int depth)
+    {
+        if (depth >= MaxNestedUrlDepth
+            || (rawValue.IndexOf('?') < 0 && rawValue.IndexOf("%3F", StringComparison.OrdinalIgnoreCase) < 0))
+        {
+            return null;
+        }
+
+        var decoded = TryUrlDecode(rawValue);
+        var queryIndex = decoded.IndexOf('?');
+        if (queryIndex < 0 || queryIndex == decoded.Length - 1)
+        {
+            return null;
+        }
+
+        var fragmentIndex = decoded.IndexOf('#', queryIndex + 1);
+        var nestedQuery = fragmentIndex >= 0
+            ? decoded.Substring(queryIndex + 1, fragmentIndex - queryIndex - 1)
+            : decoded.Substring(queryIndex + 1);
+        var filtered = FilterQueryString(nestedQuery, depth + 1);
+        if (filtered is null || string.Equals(filtered, nestedQuery, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var rebuilt = decoded.Substring(0, queryIndex + 1)
+            + filtered
+            + (fragmentIndex >= 0 ? decoded.Substring(fragmentIndex) : string.Empty);
+        try
+        {
+            return Uri.EscapeDataString(rebuilt);
+        }
+        catch (Exception)
+        {
+            return FilteredValue;
+        }
     }
 
     public static Dictionary<string, string>? FilterHeaders(IHeaderDictionary headers, bool sendDefaultPii)
@@ -429,11 +492,22 @@ internal static class RequestDataFilter
         return IsSensitiveParameterName(name);
     }
 
-    public static bool IsSensitiveParameterName(string name)
+    /// <param name="name">A query-string key, a body key, a baggage key or a header name.</param>
+    /// <param name="inQuery">
+    /// Whether the name is a key of a URL query. A few names are credentials only there
+    /// (<c>state</c>, <c>refresh</c>).
+    /// </param>
+    public static bool IsSensitiveParameterName(string name, bool inQuery = false)
     {
         if (string.IsNullOrEmpty(name))
         {
             return false;
+        }
+
+        name = FoldFullWidth(name);
+        if (inQuery && SensitiveQueryOnlyNames.Contains(name))
+        {
+            return true;
         }
 
         if (IsCodeParameterName(name)
@@ -685,7 +759,7 @@ internal static class RequestDataFilter
             if (!_hasCheckedKey)
             {
                 var rawKey = value.Substring(_paramStart, _paramEqIndex - _paramStart);
-                _isSensitiveKey = IsSensitiveParameterName(TryUrlDecode(rawKey));
+                _isSensitiveKey = IsSensitiveParameterName(TryUrlDecode(rawKey), inQuery: true);
                 _hasCheckedKey = true;
             }
 
@@ -719,6 +793,37 @@ internal static class RequestDataFilter
         var prefix = value.Substring(0, queryIndex + 1);
         var suffix = fragmentIndex >= 0 ? value.Substring(fragmentIndex) : string.Empty;
         return prefix + filtered + suffix;
+    }
+
+    // Full-width Latin letters and digits ("\uFF50assword") read as their ASCII forms and are
+    // accepted as such by some frameworks. This maps U+FF01..U+FF5E to U+0021..U+007E.
+    private static string FoldFullWidth(string name)
+    {
+        var first = -1;
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (name[i] >= '\uFF01' && name[i] <= '\uFF5E')
+            {
+                first = i;
+                break;
+            }
+        }
+
+        if (first < 0)
+        {
+            return name;
+        }
+
+        var chars = name.ToCharArray();
+        for (var i = first; i < chars.Length; i++)
+        {
+            if (chars[i] >= '\uFF01' && chars[i] <= '\uFF5E')
+            {
+                chars[i] = (char)(chars[i] - 0xFEE0);
+            }
+        }
+
+        return new string(chars);
     }
 
     private static bool IsCodeParameterName(string name) =>
