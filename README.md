@@ -412,7 +412,7 @@ For every request, the middleware:
 
 - Isolates an `AsyncLocal` scope (`PushScope()`) so one request's user, tags, and breadcrumbs never leak into another.
 - Captures unhandled exceptions with mechanism `AspNetCore.UnhandledException`, `handled: false`, and level `error`, then rethrows so ASP.NET Core's own error handling (500 response, developer exception page, or `UseExceptionHandler`) is unchanged. Errors handled by `UseExceptionHandler` (via `IExceptionHandlerFeature`) and the Development exception page (via `IDeveloperPageExceptionFilter`) are captured once with `handled: false` and deduplicated if already captured.
-- Attaches HTTP request details (`url`, `method`, filtered `query_string`, filtered `headers`, and `env`), the matched route template as `transaction` (e.g. `GET /orders/{id:int}/checkout`, falling back to `METHOD /path`), MVC `route.controller` / `route.action` tags, and a request-start `http` breadcrumb. Request status codes are not captured as events.
+- Attaches HTTP request details (`url`, `method`, filtered `query_string`, filtered `headers`, and `env`), the matched route template as `transaction` (e.g. `GET /orders/{id:int}/checkout`, falling back to `METHOD /path`), MVC `route.controller` / `route.action` tags, and a request-start `http` breadcrumb. Request status codes are not captured as events. The completion line of Serilog's request logging (`app.UseSerilogRequestLogging()`, category `Serilog.AspNetCore.RequestLoggingMiddleware`) is recorded as a breadcrumb only: the exception it logs is reported once, by the middleware, as unhandled, and a 5xx status alone is not an event.
 
 #### PII defaults
 
