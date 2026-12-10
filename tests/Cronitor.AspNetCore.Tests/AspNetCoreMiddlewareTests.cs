@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Rewrite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Cronitor.AspNetCore.Tests;
@@ -808,6 +809,64 @@ public class AspNetCoreMiddlewareTests
         }
 
         Assert.NotEqual(envelopes[0].Tag("RequestId"), envelopes[1].Tag("RequestId"));
+    }
+
+    [Fact]
+    public async Task MessageCapturedInBackgroundServiceKeepsItsScopeApartFromRequestInFlight()
+    {
+        var sweep = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var swept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b => b.Services.AddHostedService(
+                sp => new SweepWorker(sp.GetRequiredService<CronitorClient>(), sweep, swept)),
+            configureApp: web =>
+            {
+                web.MapGet("/tenants/{name}/busy", async (string name, CronitorClient client) =>
+                {
+                    client.SetTag("tenant", name);
+                    client.AddBreadcrumb($"busy-{name}", category: "tenants");
+
+                    // The worker does its sweep while this request is in flight.
+                    sweep.TrySetResult();
+                    await swept.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    client.CaptureMessage($"tenant {name} is slow", new CaptureOptions { Level = CaptureLevel.Warning });
+                    return Results.Ok(name);
+                });
+            });
+
+        Assert.Equal(HttpStatusCode.OK, (await app.Http.GetAsync("/tenants/alpha/busy")).StatusCode);
+
+        var envelopes = app.Harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+
+        // The worker's event is a message with the worker's tag and breadcrumb, and nothing of the request.
+        var worker = Assert.Single(
+            envelopes,
+            e => e.Event.GetProperty("message").GetProperty("formatted").GetString() == "sweep found stale rows");
+        Assert.Equal("warning", worker.Event.GetProperty("level").GetString());
+        Assert.False(worker.Event.TryGetProperty("exception", out _));
+        Assert.False(worker.Event.TryGetProperty("request", out _));
+        Assert.False(worker.Event.TryGetProperty("transaction", out _));
+        Assert.Equal("sweep", worker.Tag("worker"));
+        Assert.Null(worker.Tag("tenant"));
+        Assert.Null(worker.Tag("RequestId"));
+        var workerCrumbs = worker.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Single(workerCrumbs, c => c.GetProperty("message").GetString() == "sweep started");
+        Assert.DoesNotContain(workerCrumbs, c => c.GetProperty("category").GetString() == "http");
+        Assert.DoesNotContain(workerCrumbs, c => c.GetProperty("message").GetString() == "busy-alpha");
+
+        // The request's event has the request, and nothing of the worker.
+        var request = Assert.Single(
+            envelopes,
+            e => e.Event.GetProperty("message").GetProperty("formatted").GetString() == "tenant alpha is slow");
+        Assert.Equal("GET /tenants/{name}/busy", request.Event.GetProperty("transaction").GetString());
+        Assert.EndsWith("/tenants/alpha/busy", request.Event.GetProperty("request").GetProperty("url").GetString());
+        Assert.Equal("alpha", request.Tag("tenant"));
+        Assert.Null(request.Tag("worker"));
+        var requestCrumbs = request.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Single(requestCrumbs, c => c.GetProperty("message").GetString() == "busy-alpha");
+        Assert.DoesNotContain(requestCrumbs, c => c.GetProperty("message").GetString() == "sweep started");
     }
 
     [Fact]
@@ -1935,6 +1994,34 @@ public class AspNetCoreMiddlewareTests
             throw new InvalidOperationException("startup constructor boom");
 
         public Task InvokeAsync(HttpContext context) => Task.CompletedTask;
+    }
+
+    private sealed class SweepWorker : BackgroundService
+    {
+        private readonly CronitorClient _client;
+        private readonly TaskCompletionSource _sweep;
+        private readonly TaskCompletionSource _swept;
+
+        public SweepWorker(CronitorClient client, TaskCompletionSource sweep, TaskCompletionSource swept)
+        {
+            _client = client;
+            _sweep = sweep;
+            _swept = swept;
+        }
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await _sweep.Task.WaitAsync(stoppingToken);
+            using (_client.PushScope())
+            {
+                _client.SetTag("worker", "sweep");
+                _client.AddBreadcrumb("sweep started", category: "worker");
+                await Task.Delay(10, stoppingToken);
+                _client.CaptureMessage("sweep found stale rows", new CaptureOptions { Level = CaptureLevel.Warning });
+            }
+
+            _swept.TrySetResult();
+        }
     }
 
     private static async Task<List<SentEnvelope>> WaitForEnvelopesAsync(CaptureHarness harness, int expectedCount)
