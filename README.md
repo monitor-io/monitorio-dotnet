@@ -271,7 +271,11 @@ var first = await group.EventAsync(events.GetProperty("data")[0].GetProperty("ev
 
 ### Worker Service and Generic Host
 
-Call `UseCronitor` on `IHostApplicationBuilder` (`Host.CreateApplicationBuilder`, `WebApplication.CreateBuilder`) or `IHostBuilder` (`Host.CreateDefaultBuilder`). It registers a singleton `CronitorClient`, wires up `CronitorLoggerProvider`, and registers an `IHostedService` that flushes queued events (up to 2 seconds) when the host stops:
+Call `UseCronitor` on `IHostApplicationBuilder` (`Host.CreateApplicationBuilder`, `WebApplication.CreateBuilder`) or `IHostBuilder` (`Host.CreateDefaultBuilder`). It registers a singleton `CronitorClient`, wires up `CronitorLoggerProvider`, and registers an `IHostedService` that flushes queued events (up to 2 seconds) when the host stops. `Cronitor.Sdk` brings only `Microsoft.Extensions.Hosting.Abstractions`, so a console app (`Microsoft.NET.Sdk`, not `Microsoft.NET.Sdk.Worker` or `Microsoft.NET.Sdk.Web`) also needs the `Microsoft.Extensions.Hosting` package for `Host.CreateApplicationBuilder`:
+
+```sh
+dotnet add package Microsoft.Extensions.Hosting
+```
 
 ```csharp
 using Cronitor;
