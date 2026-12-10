@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -86,38 +87,58 @@ internal static class RequestDataFilter
         "oidc-data",
     };
 
+    // Matched anywhere in a name. Only words that do not occur inside everyday words belong here;
+    // a word that does ("sso" in "lesson", "ssn" in "className", "key" in "monkey") is matched
+    // as a whole segment instead, see SensitiveSegments.
     private static readonly string[] SensitiveSubstrings =
     {
         "password",
         "passwd",
+        "pwd",
+        "nonce",
+        "connectionstring",
+        "connection_string",
         "secret",
         "token",
-        "apikey",
         "authorization",
-        "signature",
-        "session",
+        "sessionid",
         "sessid",
         "jwt",
         "bearer",
         "credential",
         "saml",
-        "sso",
         "passcode",
         "passphrase",
         "assertion",
         "verifier",
-        "recovery",
         "resetcode",
         "twofactorcode",
         "recoverycode",
-        "ticket",
         "creditcard",
         "cardnumber",
         "cvv",
         "cvc",
-        "ssn",
         "csrf",
         "xsrf",
+
+        // "key" written together with what it unlocks. With a separator or a capital letter
+        // (api_key, apiKey) the segment rule finds it.
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "authkey",
+        "passkey",
+        "sshkey",
+        "signingkey",
+        "encryptionkey",
+        "masterkey",
+        "licensekey",
+        "sharedkey",
+        "sessionkey",
+        "recoverykey",
+        "consumerkey",
+        "clientkey",
+        "hmackey",
     };
 
     private static readonly HashSet<string> SensitiveSegments = new(StringComparer.OrdinalIgnoreCase)
@@ -136,6 +157,9 @@ internal static class RequestDataFilter
         "sig",
         "signature",
         "session",
+        "sso",
+        "ticket",
+        "recovery",
         "sid",
         "otp",
         "totp",
@@ -146,7 +170,19 @@ internal static class RequestDataFilter
         "ssn",
         "csrf",
         "xsrf",
+        "cc",
+        "dsn",
     };
+
+    // OAuth parameters with everyday names. They are credentials in a URL (the state value
+    // protects the redirect, "refresh" carries a refresh token), and ordinary fields in a body.
+    private static readonly HashSet<string> SensitiveQueryOnlyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "state",
+        "refresh",
+    };
+
+    private const int MaxNestedUrlDepth = 3;
 
     private static readonly HashSet<string> SensitiveCodePrefixes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -202,7 +238,16 @@ internal static class RequestDataFilter
         "pwd",
     };
 
-    public static string? FilterQueryString(string? rawQuery)
+    /// <summary>
+    /// A query string as it may be sent. With <paramref name="sendDefaultPii"/> off every value
+    /// becomes <c>[Filtered]</c> and the names stay (a name without a value stays as it is). With
+    /// it on the values of credential-like names are filtered, and a value that is a URL is
+    /// filtered as a URL.
+    /// </summary>
+    public static string? FilterQueryString(string? rawQuery, bool sendDefaultPii = true) =>
+        FilterQueryString(rawQuery, depth: 0, sendDefaultPii);
+
+    private static string? FilterQueryString(string? rawQuery, int depth, bool sendDefaultPii = true)
     {
         if (string.IsNullOrEmpty(rawQuery))
         {
@@ -227,9 +272,17 @@ internal static class RequestDataFilter
             {
                 var rawKey = part.Substring(0, eq);
                 var decodedKey = TryUrlDecode(rawKey);
-                if (IsSensitiveParameterName(decodedKey))
+                if (!sendDefaultPii && eq < part.Length - 1)
                 {
                     sb.Append(rawKey).Append('=').Append(FilteredValue);
+                }
+                else if (IsSensitiveParameterName(decodedKey, inQuery: true))
+                {
+                    sb.Append(rawKey).Append('=').Append(FilteredValue);
+                }
+                else if (FilterNestedUrl(part.Substring(eq + 1), depth) is { } filteredValue)
+                {
+                    sb.Append(rawKey).Append('=').Append(filteredValue);
                 }
                 else
                 {
@@ -251,6 +304,56 @@ internal static class RequestDataFilter
         }
 
         return sb.ToString();
+    }
+
+    // A value that is itself a URL with a query (ReturnUrl=%2Freset%3Ftoken%3D...): filters that
+    // query too. Returns the value to send, encoded again, or null when there is nothing to filter,
+    // so that an ordinary value is sent exactly as it arrived.
+    private static string? FilterNestedUrl(string rawValue, int depth)
+    {
+        if (depth >= MaxNestedUrlDepth
+            || (rawValue.IndexOf('?') < 0
+                && rawValue.IndexOf("%3F", StringComparison.OrdinalIgnoreCase) < 0
+                && rawValue.IndexOf('@') < 0
+                && rawValue.IndexOf("%40", StringComparison.OrdinalIgnoreCase) < 0))
+        {
+            return null;
+        }
+
+        var decoded = TryUrlDecode(rawValue);
+
+        // next=https://user:pass@host/: the user and password go first.
+        var withoutUserInfo = RemoveUserInfo(decoded);
+        var rebuilt = withoutUserInfo;
+        var queryIndex = withoutUserInfo.IndexOf('?');
+        if (queryIndex >= 0 && queryIndex < withoutUserInfo.Length - 1)
+        {
+            var fragmentIndex = withoutUserInfo.IndexOf('#', queryIndex + 1);
+            var nestedQuery = fragmentIndex >= 0
+                ? withoutUserInfo.Substring(queryIndex + 1, fragmentIndex - queryIndex - 1)
+                : withoutUserInfo.Substring(queryIndex + 1);
+            var filtered = FilterQueryString(nestedQuery, depth + 1, sendDefaultPii: true);
+            if (filtered is not null && !string.Equals(filtered, nestedQuery, StringComparison.Ordinal))
+            {
+                rebuilt = withoutUserInfo.Substring(0, queryIndex + 1)
+                    + filtered
+                    + (fragmentIndex >= 0 ? withoutUserInfo.Substring(fragmentIndex) : string.Empty);
+            }
+        }
+
+        if (ReferenceEquals(rebuilt, decoded))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Uri.EscapeDataString(rebuilt);
+        }
+        catch (Exception)
+        {
+            return FilteredValue;
+        }
     }
 
     public static Dictionary<string, string>? FilterHeaders(IHeaderDictionary headers, bool sendDefaultPii)
@@ -278,9 +381,10 @@ internal static class RequestDataFilter
             {
                 result[name] = FilteredValue;
             }
-            else if (IsUrlValuedHeaderName(name))
+            else if (IsUrlValuedHeaderName(name) || HoldsAbsoluteUrl(header.Value))
             {
-                result[name] = FilterUrlHeaderValues(header.Value);
+                // A URL header is known by its value too: X-Callback, X-Return-To, ...
+                result[name] = FilterUrlHeaderValues(header.Value, sendDefaultPii);
             }
             else if (IsBaggageHeaderName(name))
             {
@@ -429,16 +533,31 @@ internal static class RequestDataFilter
         return IsSensitiveParameterName(name);
     }
 
-    public static bool IsSensitiveParameterName(string name)
+    /// <param name="name">A query-string key, a body key, a baggage key or a header name.</param>
+    /// <param name="inQuery">
+    /// Whether the name is a key of a URL query. A few names are credentials only there
+    /// (<c>state</c>, <c>refresh</c>).
+    /// </param>
+    public static bool IsSensitiveParameterName(string name, bool inQuery = false)
     {
         if (string.IsNullOrEmpty(name))
         {
             return false;
         }
 
-        if (IsCodeParameterName(name)
-            || name.EndsWith("key", StringComparison.OrdinalIgnoreCase)
-            || ContainsAny(name, SensitiveSubstrings))
+        name = FoldFullWidth(name);
+        if (inQuery && SensitiveQueryOnlyNames.Contains(name))
+        {
+            return true;
+        }
+
+        if (EndsWithSegment(name, "count"))
+        {
+            // sessionCount, signature_count: a count is a number, whatever it counts.
+            return false;
+        }
+
+        if (IsCodeParameterName(name) || ContainsAny(name, SensitiveSubstrings))
         {
             return true;
         }
@@ -446,7 +565,7 @@ internal static class RequestDataFilter
         return HasSensitiveSegment(name, SensitiveSegments, checkSensitiveCodePrefix: true);
     }
 
-    internal static string FilterUrlHeaderValues(StringValues values)
+    internal static string FilterUrlHeaderValues(StringValues values, bool sendDefaultPii = true)
     {
         if (values.Count == 0)
         {
@@ -455,29 +574,29 @@ internal static class RequestDataFilter
 
         if (values.Count == 1)
         {
-            return FilterUrlHeaderValue(values[0] ?? string.Empty);
+            return FilterUrlHeaderValue(values[0] ?? string.Empty, sendDefaultPii);
         }
 
         var parts = new string[values.Count];
         for (var i = 0; i < values.Count; i++)
         {
-            parts[i] = FilterUrlHeaderValue(values[i] ?? string.Empty);
+            parts[i] = FilterUrlHeaderValue(values[i] ?? string.Empty, sendDefaultPii);
         }
 
         return string.Join(", ", parts);
     }
 
-    internal static string FilterUrlHeaderValue(string value)
+    internal static string FilterUrlHeaderValue(string value, bool sendDefaultPii = true)
     {
         if (string.IsNullOrEmpty(value) || value.IndexOf(',') < 0)
         {
-            return FilterUrlQuery(value);
+            return FilterUrlQuery(value, sendDefaultPii);
         }
 
         var sb = new StringBuilder(value.Length);
         var segmentStart = 0;
         var searchPos = 0;
-        var scanner = new SegmentQueryScanner(0);
+        var scanner = new SegmentQueryScanner(0, sendDefaultPii);
         while (searchPos < value.Length)
         {
             var comma = value.IndexOf(',', searchPos);
@@ -497,11 +616,11 @@ internal static class RequestDataFilter
             if (StartsUrlHeaderEntryWithQuery(value, nextStart, candidateEnd)
                 && !scanner.IsCommaInSensitiveParameter(value, comma))
             {
-                sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart)));
+                sb.Append(FilterUrlQuery(value.Substring(segmentStart, comma - segmentStart), sendDefaultPii));
                 sb.Append(value, comma, nextStart - comma);
                 segmentStart = nextStart;
                 searchPos = nextStart;
-                scanner = new SegmentQueryScanner(nextStart);
+                scanner = new SegmentQueryScanner(nextStart, sendDefaultPii);
             }
             else
             {
@@ -509,7 +628,7 @@ internal static class RequestDataFilter
             }
         }
 
-        sb.Append(FilterUrlQuery(value.Substring(segmentStart)));
+        sb.Append(FilterUrlQuery(value.Substring(segmentStart), sendDefaultPii));
         return sb.ToString();
     }
 
@@ -623,6 +742,7 @@ internal static class RequestDataFilter
 
     private struct SegmentQueryScanner
     {
+        private readonly bool _everyValueFiltered;
         private int _scannedPos;
         private int _queryIndex;
         private bool _inFragment;
@@ -631,8 +751,11 @@ internal static class RequestDataFilter
         private bool _hasCheckedKey;
         private bool _isSensitiveKey;
 
-        public SegmentQueryScanner(int start)
+        // Without SendDefaultPii every query value is filtered, so a comma inside any value
+        // belongs to that value.
+        public SegmentQueryScanner(int start, bool sendDefaultPii)
         {
+            _everyValueFiltered = !sendDefaultPii;
             _scannedPos = start;
             _queryIndex = -1;
             _inFragment = false;
@@ -685,7 +808,7 @@ internal static class RequestDataFilter
             if (!_hasCheckedKey)
             {
                 var rawKey = value.Substring(_paramStart, _paramEqIndex - _paramStart);
-                _isSensitiveKey = IsSensitiveParameterName(TryUrlDecode(rawKey));
+                _isSensitiveKey = _everyValueFiltered || IsSensitiveParameterName(TryUrlDecode(rawKey), inQuery: true);
                 _hasCheckedKey = true;
             }
 
@@ -693,13 +816,14 @@ internal static class RequestDataFilter
         }
     }
 
-    internal static string FilterUrlQuery(string value)
+    internal static string FilterUrlQuery(string value, bool sendDefaultPii = true)
     {
         if (string.IsNullOrEmpty(value))
         {
             return value;
         }
 
+        value = RemoveUserInfo(value);
         var queryIndex = value.IndexOf('?');
         if (queryIndex < 0)
         {
@@ -715,10 +839,125 @@ internal static class RequestDataFilter
             return value;
         }
 
-        var filtered = FilterQueryString(rawQuery) ?? string.Empty;
+        var filtered = FilterQueryString(rawQuery, sendDefaultPii) ?? string.Empty;
         var prefix = value.Substring(0, queryIndex + 1);
         var suffix = fragmentIndex >= 0 ? value.Substring(fragmentIndex) : string.Empty;
         return prefix + filtered + suffix;
+    }
+
+    /// <summary>
+    /// The text with the user and password of every URL in it replaced:
+    /// <c>scheme://user:pass@host</c> becomes <c>scheme://[Filtered]@host</c>. One pass.
+    /// </summary>
+    internal static string RemoveUserInfo(string text)
+    {
+        var index = text.IndexOf("://", StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return text;
+        }
+
+        StringBuilder? sb = null;
+        var last = 0;
+        while (index >= 0)
+        {
+            var start = index + 3;
+            var end = start;
+            var at = -1;
+            while (end < text.Length && !IsAuthorityEnd(text[end]))
+            {
+                if (text[end] == '@')
+                {
+                    at = end;
+                }
+
+                end++;
+            }
+
+            if (at > start && !(at - start == FilteredValue.Length && string.CompareOrdinal(text, start, FilteredValue, 0, FilteredValue.Length) == 0))
+            {
+                sb ??= new StringBuilder(text.Length);
+                sb.Append(text, last, start - last).Append(FilteredValue);
+                last = at;
+            }
+
+            index = end < text.Length ? text.IndexOf("://", end, StringComparison.Ordinal) : -1;
+        }
+
+        if (sb is null)
+        {
+            return text;
+        }
+
+        sb.Append(text, last, text.Length - last);
+        return sb.ToString();
+    }
+
+    private static bool HoldsAbsoluteUrl(StringValues values)
+    {
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (values[i]?.IndexOf("://", StringComparison.Ordinal) >= 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A text value of a request body that holds a URL: the user and password and the values of
+    // credential names in its query are filtered. Any other text is returned as it is.
+    private static string FilterBodyText(string text) =>
+        text.IndexOf("://", StringComparison.Ordinal) < 0 ? text : FilterUrlQuery(text);
+
+    private static bool IsAuthorityEnd(char ch) =>
+        ch == '/' || ch == '?' || ch == '#' || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || char.IsWhiteSpace(ch);
+
+    // Full-width Latin letters and digits ("\uFF50assword") read as their ASCII forms and are
+    // accepted as such by some frameworks. This maps U+FF01..U+FF5E to U+0021..U+007E.
+    private static string FoldFullWidth(string name)
+    {
+        var first = -1;
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (name[i] >= '\uFF01' && name[i] <= '\uFF5E')
+            {
+                first = i;
+                break;
+            }
+        }
+
+        if (first < 0)
+        {
+            return name;
+        }
+
+        var chars = name.ToCharArray();
+        for (var i = first; i < chars.Length; i++)
+        {
+            if (chars[i] >= '\uFF01' && chars[i] <= '\uFF5E')
+            {
+                chars[i] = (char)(chars[i] - 0xFEE0);
+            }
+        }
+
+        return new string(chars);
+    }
+
+    // Whether the name ends with the word as a segment of its own: after a separator
+    // (signature_count) or as a capitalized part (sessionCount), not as the tail of a longer
+    // word (account).
+    private static bool EndsWithSegment(string name, string word)
+    {
+        var start = name.Length - word.Length;
+        if (start <= 0 || !name.EndsWith(word, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !char.IsLetterOrDigit(name[start - 1])
+            || (char.IsUpper(name[start]) && char.IsLower(name[start - 1]));
     }
 
     private static bool IsCodeParameterName(string name) =>
@@ -812,7 +1051,7 @@ internal static class RequestDataFilter
                 return list;
 
             case JsonValueKind.String:
-                return element.GetString();
+                return element.GetString() is { } text ? FilterBodyText(text) : null;
 
             case JsonValueKind.Number:
                 if (element.TryGetInt64(out var int64Value))
@@ -862,11 +1101,11 @@ internal static class RequestDataFilter
             }
             else if (entry.Value.Count == 1)
             {
-                map[entry.Key] = entry.Value[0];
+                map[entry.Key] = entry.Value[0] is { } single ? FilterBodyText(single) : null;
             }
             else
             {
-                map[entry.Key] = entry.Value.ToArray();
+                map[entry.Key] = entry.Value.Select(v => v is null ? null : FilterBodyText(v)).ToArray();
             }
         }
 
@@ -972,7 +1211,7 @@ internal static class RequestDataFilter
             return;
         }
 
-        var value = IsSensitiveParameterName(name!) ? FilteredValue : body;
+        var value = IsSensitiveParameterName(name!) ? FilteredValue : FilterBodyText(body);
         if (!map.TryGetValue(name!, out var existing))
         {
             map[name!] = value;

@@ -97,8 +97,11 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
                 }
             }
 
-            var template = logEvent.MessageTemplate?.Text;
-            var formatted = RenderMessage(logEvent);
+            // Everything sent below is read from the filtered event.
+            var sendDefaultPii = _client.Options.SendDefaultPii;
+            logEvent = SerilogPrivacyFilter.Apply(logEvent, sendDefaultPii);
+            var template = SerilogPrivacyFilter.FilterText(logEvent.MessageTemplate?.Text, sendDefaultPii);
+            var formatted = SerilogPrivacyFilter.FilterText(RenderMessage(logEvent), sendDefaultPii);
 
             if (captureEvent)
             {
@@ -219,7 +222,7 @@ public sealed class CronitorSink : ILogEventSink, IDisposable
             ? formatted!
             : !string.IsNullOrEmpty(template)
                 ? template!
-                : (logEvent.Exception?.Message ?? string.Empty);
+                : (SerilogPrivacyFilter.FilterText(logEvent.Exception?.Message, _client.Options.SendDefaultPii) ?? string.Empty);
         if (message.Length == 0 && (data is null || data.Count == 0))
         {
             return;

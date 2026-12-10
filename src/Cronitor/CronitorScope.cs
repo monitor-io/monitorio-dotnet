@@ -189,7 +189,7 @@ public sealed class CronitorScope
     private readonly Dictionary<string, string> _tags = new();
     private readonly Dictionary<string, object?> _contexts = new();
     private readonly Dictionary<string, object?> _extra = new();
-    private readonly Queue<CronitorBreadcrumb> _breadcrumbs = new();
+    private Queue<CronitorBreadcrumb> _breadcrumbs = new();
     private readonly List<Action<CronitorScope>> _evaluators = new();
 
     private CronitorUser? _user;
@@ -630,9 +630,12 @@ public sealed class CronitorScope
             copy._extra[extra.Key] = extra.Value;
         }
 
-        foreach (var crumb in _breadcrumbs)
+        // The breadcrumbs in the queue are this scope's private copies: AddBreadcrumb copies on the
+        // way in, and Breadcrumbs and the snapshot copy on the way out. Nothing changes one after
+        // it is stored, so the new scope shares them. Only the queue itself is new.
+        if (_breadcrumbs.Count > 0)
         {
-            copy._breadcrumbs.Enqueue(crumb.Clone());
+            copy._breadcrumbs = new Queue<CronitorBreadcrumb>(_breadcrumbs);
         }
 
         if (includeEvaluators)

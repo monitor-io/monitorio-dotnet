@@ -55,6 +55,7 @@ public static class CronitorServiceCollectionExtensions
         }
 
         services.Replace(ServiceDescriptor.Singleton(client));
+        services.Replace(ServiceDescriptor.Singleton(new CronitorSuppliedClient(client)));
         RegisterCommon(services);
         return services;
     }
@@ -90,6 +91,17 @@ public static class CronitorServiceCollectionExtensions
         client.TrySetHostEnvironment(services.GetService<IHostEnvironment>()?.EnvironmentName);
         client.TrySetLogCategoryRules(services.GetService<CronitorLogCategoryRules>());
         return client;
+    }
+
+    /// <summary>
+    /// The client an application registered itself. The logger provider can hand it the category
+    /// rules when it is built, as asking the container for it cannot start a cycle.
+    /// </summary>
+    internal sealed class CronitorSuppliedClient
+    {
+        public CronitorSuppliedClient(CronitorClient client) => Client = client;
+
+        public CronitorClient Client { get; }
     }
 
     private sealed class CronitorOptionsConfigurator

@@ -26,10 +26,15 @@ internal sealed class ExtraSanitizer
     public const string Trimmed = "<trimmed>";
 
     private readonly HashSet<object> _open = new(ReferenceComparer.Instance);
+    private readonly bool _exceptionData;
     private int _values = MaxValues;
     private int _length;
 
-    private ExtraSanitizer(int maxTotalLength = MaxTotalLength) => _length = maxTotalLength;
+    private ExtraSanitizer(int maxTotalLength = MaxTotalLength, bool exceptionData = false)
+    {
+        _length = maxTotalLength;
+        _exceptionData = exceptionData;
+    }
 
     private bool HasTextBudget => _length > 0;
 
@@ -90,6 +95,13 @@ internal sealed class ExtraSanitizer
         return result;
     }
 
+    /// <summary>
+    /// The string-keyed entries of <see cref="Exception.Data"/>. Nobody chose these values for
+    /// an error report, so less of them is sent than of <c>extra</c>: the value of a key that
+    /// <see cref="SensitiveNames"/> lists is replaced, at any depth; text passes through
+    /// <see cref="TextScrubber"/>; and an application object is sent as its
+    /// <see cref="object.ToString"/> text, its properties are not read.
+    /// </summary>
     public static Dictionary<string, object?>? SanitizeExceptionData(IDictionary? data)
     {
         if (data is null)
@@ -98,7 +110,7 @@ internal sealed class ExtraSanitizer
         }
 
         var result = new Dictionary<string, object?>();
-        var sanitizer = new ExtraSanitizer(MaxExceptionDataLength);
+        var sanitizer = new ExtraSanitizer(MaxExceptionDataLength, exceptionData: true);
         try
         {
             foreach (DictionaryEntry entry in data)
@@ -113,7 +125,7 @@ internal sealed class ExtraSanitizer
                     break;
                 }
 
-                result[sanitizer.Key(key)] = sanitizer.Convert(entry.Value, 1);
+                result[sanitizer.Key(key)] = sanitizer.Entry(key, entry.Value, 1);
             }
         }
         catch (Exception)
@@ -296,9 +308,20 @@ internal sealed class ExtraSanitizer
         }
     }
 
+    // The value stored under a key: of Exception.Data, a sensitive key hides its value.
+    private object? Entry(object? key, object? value, int depth) =>
+        _exceptionData && value is not null && key is string name && SensitiveNames.IsSensitive(name)
+            ? SensitiveNames.Filtered
+            : Convert(value, depth);
+
     private string Text(string? text, int limit = MaxStringLength)
     {
         text ??= string.Empty;
+        if (_exceptionData)
+        {
+            text = TextScrubber.Scrub(text);
+        }
+
         var length = Math.Min(Math.Min(text.Length, limit), _length);
         _length -= length;
         return length == text.Length ? text : text.Substring(0, length);
@@ -392,7 +415,7 @@ internal sealed class ExtraSanitizer
                     break;
                 }
 
-                result[Key(entry.Key)] = Convert(entry.Value, depth + 1);
+                result[Key(entry.Key)] = Entry(entry.Key, entry.Value, depth + 1);
             }
         }
         catch (Exception ex)
@@ -416,7 +439,7 @@ internal sealed class ExtraSanitizer
                     break;
                 }
 
-                result[Key(entry.Key)] = Convert(entry.Value, depth + 1);
+                result[Key(entry.Key)] = Entry(entry.Key, entry.Value, depth + 1);
             }
         }
         catch (Exception ex)
@@ -453,6 +476,11 @@ internal sealed class ExtraSanitizer
 
     private object? Properties(object value, Type type, int depth)
     {
+        if (_exceptionData)
+        {
+            return Text(value.ToString());
+        }
+
         var result = new Dictionary<string, object?>();
         foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
