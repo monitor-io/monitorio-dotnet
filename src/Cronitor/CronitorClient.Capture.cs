@@ -296,7 +296,7 @@ public sealed partial class CronitorClient
         }
 
         var built = EventBuilder.ToWire(finalEvent);
-        EventScrubber.Scrub(built, Options.ApiKey);
+        EventScrubber.Scrub(built, PingKey(Options.ApiKey));
         return _transport.Submit(built, finalEvent.EventId, credentials) ? finalEvent.EventId : null;
     }
 

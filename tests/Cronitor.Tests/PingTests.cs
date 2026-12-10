@@ -28,7 +28,7 @@ public class PingTests
         Assert.True(sent);
         var req = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Get, req.Method);
-        Assert.Equal($"https://cronitor.link/p/{ApiKey}/{Key}", req.Path);
+        Assert.Equal($"https://ingest.monitor.io/p/{ApiKey}/{Key}", req.Path);
         Assert.Equal(CronitorClient.UserAgent, req.Header("User-Agent"));
         Assert.Null(req.Message.Headers.Authorization);
     }
@@ -114,14 +114,14 @@ public class PingTests
         await client.Monitor(Key, apiKey: "other-key", environment: "prod").PingAsync();
 
         var req = http.Requests.Single();
-        Assert.Equal($"https://cronitor.link/p/other-key/{Key}", req.Path);
+        Assert.Equal($"https://ingest.monitor.io/p/other-key/{Key}", req.Path);
         Assert.Equal("prod", req.QueryValue("env"));
     }
 
     [Fact]
-    public async Task Ping_without_api_key_logs_an_error_and_sends_nothing()
+    public async Task Ping_without_api_key_or_ingest_key_logs_an_error_and_sends_nothing()
     {
-        var (client, http, log) = Build(o => o.ApiKey = null);
+        var (client, http, log) = Build(o => o.ApiKey = o.IngestKey = null);
 
         var sent = await client.Monitor(Key).PingAsync(new PingOptions { State = PingState.Run });
 
@@ -129,7 +129,21 @@ public class PingTests
         Assert.Empty(http.Requests);
         var entry = Assert.Single(log.Entries);
         Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Error, entry.Level);
-        Assert.Contains("No API key", entry.Message);
+        Assert.Contains("No API key or ingest key", entry.Message);
+    }
+
+    [Fact]
+    public async Task Ping_uses_the_ingest_key_only_without_an_api_key()
+    {
+        var (client, http, _) = Build();
+        client.Options.IngestKey = " Ingest-Key ";
+
+        await client.Monitor(Key).PingAsync();
+        client.Options.ApiKey = " ";
+        await client.Monitor(Key).PingAsync();
+
+        Assert.Equal($"https://ingest.monitor.io/p/{ApiKey}/{Key}", http.Requests[0].Path);
+        Assert.Equal($"https://ingest.monitor.io/p/Ingest-Key/{Key}", http.Requests[1].Path);
     }
 
     [Fact]
@@ -159,6 +173,7 @@ public class PingTests
 
         Assert.False(sent);
         Assert.Equal(4, http.Requests.Count);
+        Assert.All(http.Requests, request => Assert.Equal("ingest.monitor.io", request.Uri.Host));
     }
 
     [Fact]

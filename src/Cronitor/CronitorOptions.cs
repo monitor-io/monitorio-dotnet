@@ -17,7 +17,7 @@ public sealed class CronitorOptions
     public static readonly TimeSpan DefaultIngestTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Default of <see cref="IngestUrl"/>: the host of telemetry pings and error events.</summary>
-    public const string DefaultIngestUrl = "https://cronitor.link";
+    public const string DefaultIngestUrl = "https://ingest.monitor.io";
 
     /// <summary>Default base URL of the Monitor API.</summary>
     public const string DefaultMonitorApiBaseUrl = "https://cronitor.io/api/monitors";
@@ -42,7 +42,11 @@ public sealed class CronitorOptions
         Release = Env("CRONITOR_RELEASE");
     }
 
-    /// <summary>API key, from <c>CRONITOR_API_KEY</c>. Find yours at https://cronitor.io/settings/api.</summary>
+    /// <summary>
+    /// API key, from <c>CRONITOR_API_KEY</c>. Find yours at https://cronitor.io/settings/api.
+    /// Monitor sync and every REST API call need it. Telemetry pings are sent with it when it
+    /// is set, and with the <see cref="IngestKey"/> when it is not.
+    /// </summary>
     public string? ApiKey { get; set; }
 
     /// <summary>API version, from <c>CRONITOR_API_VERSION</c>. Sent as the <c>Cronitor-Version</c> header when set.</summary>
@@ -63,15 +67,25 @@ public sealed class CronitorOptions
     /// <summary>
     /// Ingest key of an Error App, from <c>CRONITOR_INGEST_KEY</c>. Exceptions and messages are
     /// captured only when it is set. It is a bare token: a URL or a DSN is not accepted.
+    /// Without an <see cref="ApiKey"/> it is also the key telemetry pings are sent with, so
+    /// an ingest key alone sends both error events and job pings.
     /// </summary>
     public string? IngestKey { get; set; }
 
     /// <summary>
-    /// The one host that telemetry pings and error events are sent to, from
-    /// <c>CRONITOR_INGEST_URL</c>. Defaults to <c>https://cronitor.link</c>; EU accounts set
-    /// <c>https://eu.cronitor.link</c>. A value without a scheme gets <c>https://</c> and a path
-    /// prefix is kept. Pings go to <c>/p/&lt;api key&gt;/&lt;monitor&gt;</c> and error events to
-    /// <c>/e</c> under this URL.
+    /// The host that telemetry pings and error events are sent to, from
+    /// <c>CRONITOR_INGEST_URL</c>. Defaults to <c>https://ingest.monitor.io</c>; EU accounts set
+    /// <c>https://eu.ingest.monitor.io</c> (<c>https://eu.cronitor.link</c> is treated the same).
+    /// A value without a scheme gets <c>https://</c> and a path prefix is kept. Pings go to
+    /// <c>/p/&lt;key&gt;/&lt;monitor&gt;</c> and error events to <c>/e</c> under this URL.
+    /// <para>
+    /// When a Cronitor host gives no HTTP response (DNS, connection, TLS or timeout), the request
+    /// goes to the next host of the same region: pings to <c>https://ingest.monitor.io</c>,
+    /// <c>https://cronitor.link</c>, then <c>https://cronitor.io</c>, error events to the first
+    /// two, and in the EU both to <c>https://eu.ingest.monitor.io</c>, then
+    /// <c>https://eu.cronitor.link</c>. A later host that answered is tried first for the next
+    /// 5 minutes. Any other URL, such as a proxy, is used alone.
+    /// </para>
     /// </summary>
     public string IngestUrl { get; set; }
 

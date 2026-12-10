@@ -25,6 +25,7 @@ internal sealed class IngestTransport : IDisposable
 
     private readonly CronitorOptions _options;
     private readonly ILogger _logger;
+    private readonly IngestHosts _hosts;
     private readonly Func<HttpMessageInvoker> _createHttp;
     private readonly bool _ownsHttp;
     private readonly int _capacity;
@@ -49,13 +50,15 @@ internal sealed class IngestTransport : IDisposable
 
     /// <param name="options">Settings read at every capture and every send.</param>
     /// <param name="logger">Where transport problems are reported.</param>
+    /// <param name="hosts">Walks the hosts of an event until one answers.</param>
     /// <param name="createHttp">Builds the pipeline envelopes are posted through, on first use.</param>
     /// <param name="ownsHttp">Whether that pipeline is disposed with the transport.</param>
     /// <param name="capacity">Events held while waiting to be sent; more are dropped.</param>
-    public IngestTransport(CronitorOptions options, ILogger logger, Func<HttpMessageInvoker> createHttp, bool ownsHttp, int capacity = DefaultCapacity)
+    public IngestTransport(CronitorOptions options, ILogger logger, IngestHosts hosts, Func<HttpMessageInvoker> createHttp, bool ownsHttp, int capacity = DefaultCapacity)
     {
         _options = options;
         _logger = logger;
+        _hosts = hosts;
         _createHttp = createHttp;
         _ownsHttp = ownsHttp;
         _capacity = capacity;
@@ -394,13 +397,16 @@ internal sealed class IngestTransport : IDisposable
     }
 
     /// <summary>
-    /// Posts one envelope. Each attempt gets the ingest timeout; a connection failure is tried
-    /// again <see cref="ConnectionRetries"/> time, a response or a timeout never.
+    /// Posts one envelope to the first of the credentials' hosts that answers. Each attempt gets
+    /// the ingest timeout. On the last host a connection failure is tried again
+    /// <see cref="ConnectionRetries"/> time, a response or a timeout never.
     /// </summary>
-    private async Task<HttpResponseMessage> PostAsync(IngestCredentials credentials, byte[] body)
+    private Task<HttpResponseMessage> PostAsync(IngestCredentials credentials, byte[] body) =>
+        _hosts.SendAsync(credentials.Hosts, (host, hasNext) => PostAsync(new Uri(host + "/e"), credentials, body, hasNext ? 0 : ConnectionRetries));
+
+    private async Task<HttpResponseMessage> PostAsync(Uri target, IngestCredentials credentials, byte[] body, int connectionRetries)
     {
         var http = _http ??= _createHttp();
-        var target = new Uri(credentials.EnvelopeUrl);
         for (var attempt = 0; ; attempt++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, target);
@@ -426,7 +432,7 @@ internal sealed class IngestTransport : IDisposable
                 _redirectFollowed = request.RequestUri != target;
                 return response;
             }
-            catch (HttpRequestException) when (attempt < ConnectionRetries)
+            catch (HttpRequestException) when (attempt < connectionRetries)
             {
             }
             catch (OperationCanceledException) when (!_shutdown.IsCancellationRequested)

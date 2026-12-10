@@ -5,16 +5,20 @@ namespace Cronitor;
 /// <summary>Where one error event is posted, and the key that authenticates it.</summary>
 internal sealed class IngestCredentials
 {
-    public IngestCredentials(string ingestKey, string envelopeUrl, string dsn)
+    public IngestCredentials(string ingestKey, string[] hosts, string dsn)
     {
         IngestKey = ingestKey;
-        EnvelopeUrl = envelopeUrl;
+        Hosts = hosts;
         Dsn = dsn;
     }
 
     public string IngestKey { get; }
 
-    public string EnvelopeUrl { get; }
+    /// <summary>The base URLs the event is tried on, in order. It is posted to <c>/e</c> under one of them.</summary>
+    public string[] Hosts { get; }
+
+    /// <summary>The URL the event is posted to on the first of <see cref="Hosts"/>.</summary>
+    public string EnvelopeUrl => Hosts[0] + "/e";
 
     public string Dsn { get; }
 }
@@ -40,8 +44,8 @@ internal static class IngestEndpoint
     }
 
     /// <summary>
-    /// The envelope URL and DSN for an ingest key, or <c>null</c> when the key is not a bare
-    /// token or the ingest URL is not an http(s) URL.
+    /// The hosts and DSN for an ingest key, or <c>null</c> when the key is not a bare token or
+    /// the ingest URL is not an http(s) URL.
     /// </summary>
     public static IngestCredentials? Credentials(string? ingestKey, string? ingestUrl)
     {
@@ -63,7 +67,7 @@ internal static class IngestEndpoint
         var prefix = path.Length == 0 ? string.Empty : "/" + path;
         return new IngestCredentials(
             key,
-            $"{uri.Scheme}://{authority}{prefix}/e",
+            IngestHosts.Events(ingestUrl, $"{uri.Scheme}://{authority}{prefix}"),
             $"{uri.Scheme}://{key}@{authority}{prefix}/1");
     }
 }

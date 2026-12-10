@@ -83,9 +83,9 @@ public sealed partial class CronitorClient : IDisposable
         Options = options ?? new CronitorOptions();
         Logger = logger ?? NullLogger.Instance;
         SdkLogger = logger is null || ReferenceEquals(logger, NullLogger.Instance) ? NullLogger.Instance : new SuppressedLogger(logger);
-        _transport = !ownsHttp ? new IngestTransport(Options, SdkLogger, () => http, ownsHttp: false)
-            : handler is not null ? new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
-            : new IngestTransport(Options, SdkLogger, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
+        _transport = !ownsHttp ? new IngestTransport(Options, SdkLogger, Hosts, () => http, ownsHttp: false)
+            : handler is not null ? new IngestTransport(Options, SdkLogger, Hosts, () => new HttpMessageInvoker(handler, disposeHandler: false), ownsHttp: true)
+            : new IngestTransport(Options, SdkLogger, Hosts, () => new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false }, disposeHandler: true), ownsHttp: true);
         _rootScope = new CronitorScope(() => Options.MaxBreadcrumbs);
         _globalHooks = GlobalHooks.TryInstall(this);
     }
@@ -123,6 +123,9 @@ public sealed partial class CronitorClient : IDisposable
     internal void SkipExitFlush() => _transport.SkipExitFlush();
 
     internal ILogger SdkLogger { get; }
+
+    /// <summary>The host fallback that pings and error events share.</summary>
+    internal IngestHosts Hosts { get; } = new();
 
     /// <summary>Package configuration. Settings may be changed after construction.</summary>
     public CronitorOptions Options { get; }
@@ -330,8 +333,12 @@ public sealed partial class CronitorClient : IDisposable
         return url + suffix;
     }
 
-    internal string PingUrl(string apiKey, string key) =>
-        $"{IngestEndpoint.BaseUrl(Options.IngestUrl)}/p/{Uri.EscapeDataString(apiKey)}/{Uri.EscapeDataString(key)}";
+    internal static string PingUrl(string host, string pingKey, string key) =>
+        $"{host}/p/{Uri.EscapeDataString(pingKey)}/{Uri.EscapeDataString(key)}";
+
+    /// <summary>The key of a ping URL: <paramref name="apiKey"/>, or the ingest key when that is blank.</summary>
+    internal string? PingKey(string? apiKey) =>
+        string.IsNullOrWhiteSpace(apiKey) ? Options.IngestKey?.Trim() : apiKey;
 
     internal HttpRequestMessage Request(HttpMethod method, string url, string? apiKey, string? apiVersion, bool authenticated)
     {

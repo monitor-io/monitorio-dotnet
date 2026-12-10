@@ -55,25 +55,33 @@ public sealed class Monitor
 
     /// <summary>
     /// Sends a telemetry ping. Returns <c>true</c> when the ping API answered with a success
-    /// status. If no API key is configured, logs an error and returns <c>false</c> without sending.
+    /// status. The ping carries the API key, or the <see cref="CronitorOptions.IngestKey"/> when
+    /// no API key is configured; with neither, logs an error and returns <c>false</c> without sending.
     /// A ping that cannot be sent or delivered (after retries) also returns <c>false</c> and is
     /// logged, never thrown. Only the cancellation of <paramref name="cancellationToken"/> throws.
     /// </summary>
     public async Task<bool> PingAsync(PingOptions? options = null, CancellationToken cancellationToken = default)
     {
-        var apiKey = ApiKey;
-        if (string.IsNullOrEmpty(apiKey))
+        var pingKey = _client.PingKey(ApiKey);
+        if (string.IsNullOrEmpty(pingKey))
         {
-            _client.SdkLogger.LogError("No API key detected. Set CronitorOptions.ApiKey or pass apiKey when creating the Monitor.");
+            _client.SdkLogger.LogError("No API key or ingest key detected. Set CronitorOptions.ApiKey or CronitorOptions.IngestKey, or pass apiKey when creating the Monitor.");
             return false;
         }
 
         try
         {
-            options ??= new PingOptions();
-            var url = _client.PingUrl(apiKey!, Key) + CronitorClient.BuildQuery(BuildPingParameters(options));
-            using var request = _client.Request(HttpMethod.Get, url, apiKey, ApiVersion, authenticated: false);
-            using var response = await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken, readBody: false).ConfigureAwait(false);
+            var query = CronitorClient.BuildQuery(BuildPingParameters(options ?? new PingOptions()));
+            using var response = await _client.Hosts.SendAsync(IngestHosts.Pings(_client.Options.IngestUrl), async (host, hasNext) =>
+            {
+                using var request = _client.Request(HttpMethod.Get, CronitorClient.PingUrl(host, pingKey!, Key) + query, pingKey, ApiVersion, authenticated: false);
+                if (hasNext)
+                {
+                    RetryingHttpMessageHandler.SkipConnectionRetries(request);
+                }
+
+                return await _client.SendAsync(request, _client.Options.EffectiveIngestTimeout, cancellationToken, readBody: false).ConfigureAwait(false);
+            }).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _client.SdkLogger.LogError("Ping for monitor '{Key}' failed with HTTP {Status}.", Key, (int)response.StatusCode);
@@ -83,7 +91,7 @@ public sealed class Monitor
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // The exception is left out of the log entry: its text can hold the ping URL, and so the API key.
+            // The exception is left out of the log entry: its text can hold the ping URL, and so the key.
             _client.SdkLogger.LogError("Ping for monitor '{Key}' could not be delivered: {Error}.", Key, ex.GetType().Name);
             return false;
         }

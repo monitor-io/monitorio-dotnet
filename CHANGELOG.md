@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- An `IngestKey` alone sends job pings as well as error events: `PingAsync`, `JobAsync` and `Job`
+  put it in the ping URL when no `ApiKey` is set. With both set, pings use the `ApiKey`, and a
+  monitor's own `apiKey` still wins. Monitor sync and the REST API still need an `ApiKey`.
+- Host fallback for pings and error events. When a Cronitor ingest host gives no HTTP response
+  (DNS, connection or TLS failure, or a timeout), the request goes at once to the next host of
+  the same region: pings to `https://ingest.monitor.io`, `https://cronitor.link`, then
+  `https://cronitor.io`, error events to the first two, and in the EU both to
+  `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`. A fallback host that
+  answered is tried first for the next 5 minutes. An `IngestUrl` that is not one of these hosts
+  is used alone.
+
+### Changed
+
+- `CronitorOptions.DefaultIngestUrl`, the default of `IngestUrl` (`CRONITOR_INGEST_URL`), is
+  `https://ingest.monitor.io`. EU accounts set `https://eu.ingest.monitor.io`;
+  `https://eu.cronitor.link` still works and is treated the same. An `IngestUrl` of
+  `https://cronitor.link` also starts at `https://ingest.monitor.io`.
+- A connection failure on an ingest host that has a fallback is not retried on that host. The
+  last host tried keeps its retries: 3 for a ping, 1 for an error event. Retries of 5xx responses
+  are unchanged.
+- A ping without an `ApiKey` and without an `IngestKey` logs "No API key or ingest key
+  detected".
+- The key that pings are sent with, the `IngestKey` when there is no `ApiKey`, is the one
+  removed from the text of error events.
+
 ## 2.1.0
 
 ### Added

@@ -1,5 +1,6 @@
 using System;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -11,6 +12,8 @@ namespace Cronitor;
 /// </summary>
 public sealed class RetryingHttpMessageHandler : DelegatingHandler
 {
+    private static readonly ConditionalWeakTable<HttpRequestMessage, object> ConnectionRetriesSkipped = new();
+
     /// <summary>Creates the handler around <paramref name="innerHandler"/>.</summary>
     public RetryingHttpMessageHandler(HttpMessageHandler innerHandler, int retries = 3, TimeSpan? backoff = null)
         : this(retries, backoff)
@@ -39,6 +42,13 @@ public sealed class RetryingHttpMessageHandler : DelegatingHandler
     /// <summary>Base delay; doubled on every retry.</summary>
     public TimeSpan Backoff { get; }
 
+    /// <summary>
+    /// Marks a request whose connection error is thrown at the first attempt, for a sender that
+    /// then tries another host. Its 5xx responses are retried like any other.
+    /// </summary>
+    internal static void SkipConnectionRetries(HttpRequestMessage request) =>
+        ConnectionRetriesSkipped.Add(request, request);
+
     /// <inheritdoc />
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -64,7 +74,7 @@ public sealed class RetryingHttpMessageHandler : DelegatingHandler
                 failure = new HttpRequestException("The request timed out.");
             }
 
-            if (failure is not null && attempt >= Retries)
+            if (failure is not null && (attempt >= Retries || ConnectionRetriesSkipped.TryGetValue(request, out _)))
             {
                 throw failure;
             }

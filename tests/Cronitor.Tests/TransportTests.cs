@@ -73,17 +73,17 @@ public class TransportTests
     {
         var secret = new HttpRequestException($"POST failed for {CaptureHarness.IngestKey} and {CaptureHarness.ApiKey}");
         using var harness = new CaptureHarness();
-        harness.Http.Throw(secret).Throw(secret).Respond(HttpStatusCode.InternalServerError)
+        harness.Http.Throw(secret).Throw(secret).Throw(secret).Respond(HttpStatusCode.InternalServerError)
             .Respond(HttpStatusCode.OK)
             .Respond(HttpStatusCode.BadGateway);
 
-        // Each event makes two attempts on a connection failure.
+        // A connection failure moves on to the second host, which is tried twice.
         foreach (var message in new[] { "one", "two", "three", "four" })
         {
             harness.Client.CaptureMessage(message);
         }
 
-        Assert.Equal(5, harness.Envelopes().Count);
+        Assert.Equal(6, harness.Envelopes().Count);
         Assert.Equal(2, harness.Log.Entries.Count);
         Assert.Contains("HttpRequestException", harness.Log.Entries[0].Message);
         Assert.Contains("HTTP 502", harness.Log.Entries[1].Message);
@@ -114,7 +114,7 @@ public class TransportTests
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = new CronitorOptions { IngestKey = CaptureHarness.IngestKey, IngestUrl = CronitorOptions.DefaultIngestUrl };
         var log = new TestLogger();
-        using var transport = new IngestTransport(options, log, () => new HttpMessageInvoker(new GatedHandler(gate.Task)), ownsHttp: true, capacity: 2);
+        using var transport = new IngestTransport(options, log, new IngestHosts(), () => new HttpMessageInvoker(new GatedHandler(gate.Task)), ownsHttp: true, capacity: 2);
         transport.ExitFlushTimeout = TimeSpan.Zero;
 
         var queued = Enumerable.Range(0, 10).Count(i => transport.Submit(new Dictionary<string, object?>(), i.ToString()));
