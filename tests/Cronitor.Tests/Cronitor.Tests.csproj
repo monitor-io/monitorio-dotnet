@@ -20,8 +20,14 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
 
+  <!--
+    The tests normally run against the library's net8.0 build. CI also runs them once against the
+    netstandard2.0 build (-p:CronitorLibraryTfm=netstandard2.0), which is what .NET Framework and
+    older runtimes load and which has its own code paths.
+  -->
   <ItemGroup>
-    <ProjectReference Include="../../src/Cronitor/Cronitor.csproj" />
+    <ProjectReference Include="../../src/Cronitor/Cronitor.csproj" Condition="'$(CronitorLibraryTfm)' == ''" />
+    <ProjectReference Include="../../src/Cronitor/Cronitor.csproj" Condition="'$(CronitorLibraryTfm)' != ''" SetTargetFramework="TargetFramework=$(CronitorLibraryTfm)" />
   </ItemGroup>
 
   <ItemGroup>

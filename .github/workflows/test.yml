@@ -65,6 +65,10 @@ jobs:
             framework: "net10.0"
           - dotnet-version: "11.0.x"
             framework: "net11.0"
+          # The same tests against the library's netstandard2.0 build, which no other job runs.
+          - dotnet-version: "netstandard2.0 library"
+            framework: "net8.0"
+            test-args: "-p:CronitorLibraryTfm=netstandard2.0"
     steps:
       - uses: actions/checkout@v7
       - name: Set up .NET
@@ -87,7 +91,7 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
       - name: Run Tests
         run: >
-          dotnet test --framework ${{ matrix.framework }}
+          dotnet test --framework ${{ matrix.framework }} ${{ matrix.test-args }}
           --logger "trx;LogFileName=test-results.trx"
           --logger "console;verbosity=normal"
           --results-directory TestResults
