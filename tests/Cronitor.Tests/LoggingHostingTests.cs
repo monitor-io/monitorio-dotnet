@@ -772,6 +772,9 @@ public class HostingTests
         Assert.Equal("System.InvalidOperationException", exValue.GetProperty("type").GetString());
         Assert.Equal("worker exploded", exValue.GetProperty("value").GetString());
         Assert.Equal("ILogger", exValue.GetProperty("mechanism").GetProperty("type").GetString());
+
+        // Nothing in the application handled it: the host logged it and is stopping because of it.
+        Assert.False(exValue.GetProperty("mechanism").GetProperty("handled").GetBoolean());
         Assert.Contains(
             exValue.GetProperty("stacktrace").GetProperty("frames").EnumerateArray(),
             f => (f.GetProperty("module").GetString() ?? string.Empty).Contains(nameof(CrashingWorker), StringComparison.Ordinal)

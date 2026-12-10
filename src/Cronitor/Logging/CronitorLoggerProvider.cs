@@ -92,13 +92,21 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
 
     private sealed class CronitorLogger : ILogger
     {
+        // The Generic Host's own category, and the ids of the two entries it writes when a
+        // BackgroundService throws: "BackgroundService failed" and the notice that the host stops.
+        private const string HostCategory = "Microsoft.Extensions.Hosting.Internal.Host";
+        private const int BackgroundServiceFaulted = 9;
+        private const int BackgroundServiceStoppingHost = 10;
+
         private readonly CronitorLoggerProvider _provider;
         private readonly string _categoryName;
+        private readonly bool _isHostCategory;
 
         public CronitorLogger(CronitorLoggerProvider provider, string categoryName)
         {
             _provider = provider;
             _categoryName = categoryName;
+            _isHostCategory = string.Equals(categoryName, HostCategory, StringComparison.Ordinal);
         }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull =>
@@ -164,6 +172,11 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
             var minimum = _provider.Options.MinimumEventLevel;
             return logLevel != LogLevel.None && minimum != LogLevel.None && logLevel >= minimum;
         }
+
+        // An exception the application logs was caught by the application. This one was caught by
+        // nobody: the host logs it because a BackgroundService let it escape.
+        private bool IsBackgroundServiceCrash(EventId eventId) =>
+            _isHostCategory && eventId.Id is BackgroundServiceFaulted or BackgroundServiceStoppingHost;
 
         private bool ShouldAddBreadcrumb(LogLevel logLevel)
         {
@@ -248,7 +261,7 @@ public sealed class CronitorLoggerProvider : ILoggerProvider, ISupportExternalSc
                     monitor: null,
                     environment: null,
                     CronitorClient.LoggerMechanism,
-                    handled: true,
+                    handled: !IsBackgroundServiceCrash(eventId),
                     logger: _categoryName,
                     logEntry: logEntry);
             }

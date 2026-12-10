@@ -34,7 +34,8 @@ All notable changes to this project are documented in this file.
   `IConfiguration` binding, `IHostEnvironment` detection for error events, and automatic flush
   on host shutdown. The logger provider asks the container for the client when the first entry
   needs it, so a client you register with a factory that uses `ILogger<CronitorClient>` or
-  `IHttpClientFactory` works together with `Logging.AddCronitor()`.
+  `IHttpClientFactory` works together with `Logging.AddCronitor()`. The exception of a crashed
+  `BackgroundService` is reported once, as unhandled (`handled: false`).
 
 ### Changed
 
