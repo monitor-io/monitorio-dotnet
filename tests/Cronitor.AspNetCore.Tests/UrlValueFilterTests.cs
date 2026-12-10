@@ -1,0 +1,69 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+
+namespace Cronitor.AspNetCore.Tests;
+
+/// <summary>URLs inside query values, header values and body values.</summary>
+public class UrlValueFilterTests
+{
+    private static void MapEndpoints(WebApplication web)
+    {
+        web.MapGet("/boom", string () => throw new InvalidOperationException("url boom"));
+        web.MapPost("/boom", async (HttpContext ctx) =>
+        {
+            using var reader = new StreamReader(ctx.Request.Body);
+            _ = await reader.ReadToEndAsync();
+            throw new InvalidOperationException("url boom");
+        });
+    }
+
+    [Fact]
+    public async Task TheUserAndPasswordOfAUrlInsideAQueryValueOrAUrlHeaderAreFiltered()
+    {
+        await using var app = await KestrelTestApp.StartAsync(configureCore: o => o.SendDefaultPii = true, configureApp: MapEndpoints);
+        using var message = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/boom?next=https%3A%2F%2Fnx%3Apw-1%40b.example%2Fx%3Fpage%3D3&page=2");
+        message.Headers.TryAddWithoutValidation("Referer", "https://ref:pw-2@app.example/r?ok=1");
+        using var response = await app.Http.SendAsync(message);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+
+        var request = app.Harness.Event().GetProperty("request");
+        Assert.Equal(
+            "next=https%3A%2F%2F%5BFiltered%5D%40b.example%2Fx%3Fpage%3D3&page=2",
+            request.GetProperty("query_string").GetString());
+        Assert.Equal("https://[Filtered]@app.example/r?ok=1", request.GetProperty("headers").GetProperty("Referer").GetString());
+        Assert.DoesNotContain("pw-", request.GetRawText());
+    }
+
+    [Fact]
+    public async Task AUrlInsideACapturedBodyValueLosesItsPasswordAndItsCredentialQueryValues()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureAspNetCore: a => a.CaptureRequestBody = true,
+            configureApp: MapEndpoints);
+        var json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["callback"] = "https://cb:pw-4@hooks.example/h?token=t-2&ok=1",
+            ["mirrors"] = new[] { "ftp://u:pw-5@files.example/a", "plain text" },
+        });
+
+        using var response = await app.Http.PostAsync("/boom", new StringContent(json, Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        using var form = await app.Http.PostAsync("/boom", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["return"] = "https://f:pw-6@x.example/?ok=1",
+        }));
+
+        var envelopes = app.Harness.Envelopes();
+        var data = envelopes[0].Event.GetProperty("request").GetProperty("data");
+        Assert.Equal("https://[Filtered]@hooks.example/h?token=[Filtered]&ok=1", data.GetProperty("callback").GetString());
+        Assert.Equal("ftp://[Filtered]@files.example/a", data.GetProperty("mirrors")[0].GetString());
+        Assert.Equal("plain text", data.GetProperty("mirrors")[1].GetString());
+        var formData = envelopes[1].Event.GetProperty("request").GetProperty("data");
+        Assert.Equal("https://[Filtered]@x.example/?ok=1", formData.GetProperty("return").GetString());
+    }
+}

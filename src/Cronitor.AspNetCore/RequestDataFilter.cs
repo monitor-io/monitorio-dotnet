@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -300,31 +301,40 @@ internal static class RequestDataFilter
     private static string? FilterNestedUrl(string rawValue, int depth)
     {
         if (depth >= MaxNestedUrlDepth
-            || (rawValue.IndexOf('?') < 0 && rawValue.IndexOf("%3F", StringComparison.OrdinalIgnoreCase) < 0))
+            || (rawValue.IndexOf('?') < 0
+                && rawValue.IndexOf("%3F", StringComparison.OrdinalIgnoreCase) < 0
+                && rawValue.IndexOf('@') < 0
+                && rawValue.IndexOf("%40", StringComparison.OrdinalIgnoreCase) < 0))
         {
             return null;
         }
 
         var decoded = TryUrlDecode(rawValue);
-        var queryIndex = decoded.IndexOf('?');
-        if (queryIndex < 0 || queryIndex == decoded.Length - 1)
+
+        // next=https://user:pass@host/: the user and password go first.
+        var withoutUserInfo = RemoveUserInfo(decoded);
+        var rebuilt = withoutUserInfo;
+        var queryIndex = withoutUserInfo.IndexOf('?');
+        if (queryIndex >= 0 && queryIndex < withoutUserInfo.Length - 1)
+        {
+            var fragmentIndex = withoutUserInfo.IndexOf('#', queryIndex + 1);
+            var nestedQuery = fragmentIndex >= 0
+                ? withoutUserInfo.Substring(queryIndex + 1, fragmentIndex - queryIndex - 1)
+                : withoutUserInfo.Substring(queryIndex + 1);
+            var filtered = FilterQueryString(nestedQuery, depth + 1);
+            if (filtered is not null && !string.Equals(filtered, nestedQuery, StringComparison.Ordinal))
+            {
+                rebuilt = withoutUserInfo.Substring(0, queryIndex + 1)
+                    + filtered
+                    + (fragmentIndex >= 0 ? withoutUserInfo.Substring(fragmentIndex) : string.Empty);
+            }
+        }
+
+        if (ReferenceEquals(rebuilt, decoded))
         {
             return null;
         }
 
-        var fragmentIndex = decoded.IndexOf('#', queryIndex + 1);
-        var nestedQuery = fragmentIndex >= 0
-            ? decoded.Substring(queryIndex + 1, fragmentIndex - queryIndex - 1)
-            : decoded.Substring(queryIndex + 1);
-        var filtered = FilterQueryString(nestedQuery, depth + 1);
-        if (filtered is null || string.Equals(filtered, nestedQuery, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var rebuilt = decoded.Substring(0, queryIndex + 1)
-            + filtered
-            + (fragmentIndex >= 0 ? decoded.Substring(fragmentIndex) : string.Empty);
         try
         {
             return Uri.EscapeDataString(rebuilt);
@@ -797,6 +807,7 @@ internal static class RequestDataFilter
             return value;
         }
 
+        value = RemoveUserInfo(value);
         var queryIndex = value.IndexOf('?');
         if (queryIndex < 0)
         {
@@ -817,6 +828,62 @@ internal static class RequestDataFilter
         var suffix = fragmentIndex >= 0 ? value.Substring(fragmentIndex) : string.Empty;
         return prefix + filtered + suffix;
     }
+
+    /// <summary>
+    /// The text with the user and password of every URL in it replaced:
+    /// <c>scheme://user:pass@host</c> becomes <c>scheme://[Filtered]@host</c>. One pass.
+    /// </summary>
+    internal static string RemoveUserInfo(string text)
+    {
+        var index = text.IndexOf("://", StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return text;
+        }
+
+        StringBuilder? sb = null;
+        var last = 0;
+        while (index >= 0)
+        {
+            var start = index + 3;
+            var end = start;
+            var at = -1;
+            while (end < text.Length && !IsAuthorityEnd(text[end]))
+            {
+                if (text[end] == '@')
+                {
+                    at = end;
+                }
+
+                end++;
+            }
+
+            if (at > start && !(at - start == FilteredValue.Length && string.CompareOrdinal(text, start, FilteredValue, 0, FilteredValue.Length) == 0))
+            {
+                sb ??= new StringBuilder(text.Length);
+                sb.Append(text, last, start - last).Append(FilteredValue);
+                last = at;
+            }
+
+            index = end < text.Length ? text.IndexOf("://", end, StringComparison.Ordinal) : -1;
+        }
+
+        if (sb is null)
+        {
+            return text;
+        }
+
+        sb.Append(text, last, text.Length - last);
+        return sb.ToString();
+    }
+
+    // A text value of a request body that holds a URL: the user and password and the values of
+    // credential names in its query are filtered. Any other text is returned as it is.
+    private static string FilterBodyText(string text) =>
+        text.IndexOf("://", StringComparison.Ordinal) < 0 ? text : FilterUrlQuery(text);
+
+    private static bool IsAuthorityEnd(char ch) =>
+        ch == '/' || ch == '?' || ch == '#' || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || char.IsWhiteSpace(ch);
 
     // Full-width Latin letters and digits ("\uFF50assword") read as their ASCII forms and are
     // accepted as such by some frameworks. This maps U+FF01..U+FF5E to U+0021..U+007E.
@@ -955,7 +1022,7 @@ internal static class RequestDataFilter
                 return list;
 
             case JsonValueKind.String:
-                return element.GetString();
+                return element.GetString() is { } text ? FilterBodyText(text) : null;
 
             case JsonValueKind.Number:
                 if (element.TryGetInt64(out var int64Value))
@@ -1005,11 +1072,11 @@ internal static class RequestDataFilter
             }
             else if (entry.Value.Count == 1)
             {
-                map[entry.Key] = entry.Value[0];
+                map[entry.Key] = entry.Value[0] is { } single ? FilterBodyText(single) : null;
             }
             else
             {
-                map[entry.Key] = entry.Value.ToArray();
+                map[entry.Key] = entry.Value.Select(v => v is null ? null : FilterBodyText(v)).ToArray();
             }
         }
 
@@ -1115,7 +1182,7 @@ internal static class RequestDataFilter
             return;
         }
 
-        var value = IsSensitiveParameterName(name!) ? FilteredValue : body;
+        var value = IsSensitiveParameterName(name!) ? FilteredValue : FilterBodyText(body);
         if (!map.TryGetValue(name!, out var existing))
         {
             map[name!] = value;
