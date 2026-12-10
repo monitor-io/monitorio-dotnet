@@ -5,13 +5,26 @@ on:
   push:
     branches:
       - main
+  # No branch filter: a stacked pull request (its base is another feature branch) is tested
+  # too. Pushes only trigger on main, so a pull request branch never runs twice.
   pull_request:
-    branches:
-      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
 
 jobs:
   format:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Set up .NET
@@ -20,22 +33,26 @@ jobs:
           # Format once. Rules differ across SDKs, and only the .NET 11 SDK
           # can load every TFM the test project multi-targets.
           dotnet-version: 11.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
       - name: Restore
         run: dotnet restore
       - name: Check formatting
         run: dotnet format --verify-no-changes --no-restore
       # `dotnet test --framework` builds only the library TFM the tests
-      # reference (net8.0). Compile netstandard2.0 here so that surface
-      # still has to build.
-      - name: Build library
-        run: |
-          dotnet build src/Cronitor/Cronitor.csproj --no-restore
-          dotnet build src/Cronitor.AspNetCore/Cronitor.AspNetCore.csproj --no-restore
-          dotnet build src/Cronitor.Serilog/Cronitor.Serilog.csproj --no-restore
+      # reference (net8.0). Build everything here, the netstandard2.0 library
+      # and the tests for every TFM, and fail on any compiler or analyzer warning.
+      - name: Build with warnings as errors
+        run: dotnet build Cronitor.sln --no-restore -warnaserror
 
   build:
     name: build (${{ matrix.dotnet-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -62,5 +79,62 @@ jobs:
             9.0.x
             10.0.x
             11.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
       - name: Run Tests
-        run: dotnet test --framework ${{ matrix.framework }}
+        run: >
+          dotnet test --framework ${{ matrix.framework }}
+          --logger "trx;LogFileName=test-results.trx"
+          --logger "console;verbosity=normal"
+          --results-directory TestResults
+          --blame-hang-timeout 5m
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.framework }}-${{ strategy.job-index }}
+          path: TestResults
+          if-no-files-found: ignore
+
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+      # Packs what release.yml would publish and compares its public API with the last release
+      # on nuget.org, so a breaking change fails here and not after a release.
+      - name: Pack and validate against the released package
+        run: >
+          dotnet pack src/Cronitor/Cronitor.csproj --configuration Release --output out
+          -p:ContinuousIntegrationBuild=true
+          -p:EnablePackageValidation=true
+          -p:PackageValidationBaselineVersion=2.0.0
+      - name: Check package contents
+        run: |
+          package=$(ls out/Cronitor.Sdk.*.nupkg)
+          unzip -Z1 "${package}" > out/contents.txt
+          cat out/contents.txt
+          for file in README.md Cronitor.Sdk.nuspec \
+            lib/netstandard2.0/Cronitor.dll lib/netstandard2.0/Cronitor.xml \
+            lib/net8.0/Cronitor.dll lib/net8.0/Cronitor.xml; do
+            grep -qxF "${file}" out/contents.txt || { echo "::error::${file} is missing from ${package}"; exit 1; }
+          done
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: nupkg
+          path: out/*.nupkg
