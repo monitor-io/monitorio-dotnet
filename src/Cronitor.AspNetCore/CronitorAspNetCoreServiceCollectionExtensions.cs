@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using Cronitor;
 using Cronitor.AspNetCore;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
@@ -24,6 +25,10 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         "Microsoft.AspNetCore.HostFiltering";
     private const string KestrelCategory =
         "Microsoft.AspNetCore.Server.Kestrel";
+
+    // The frame in which Kestrel catches the exception of a body reader it cannot drain.
+    private const string KestrelBodyDrainFrame =
+        "Kestrel.Core.Internal.Http.Http1MessageBody.OnConsumeAsync";
 
     /// <summary>
     /// Registers Cronitor ASP.NET Core integration, including an <see cref="IStartupFilter"/> that
@@ -55,6 +60,10 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
             HostingDiagnosticsCategory,
             static (logLevel, exception) => exception is not null || logLevel >= LogLevel.Error);
         CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, KestrelCategory);
+        CronitorLoggingBuilderExtensions.AddCategoryEventFilter(
+            services,
+            KestrelCategory,
+            static (_, exception) => !IsLostConnectionReport(exception));
         CronitorLoggingBuilderExtensions.AddIgnoredBreadcrumbCategory(services, HostFilteringCategory);
         CronitorLoggingBuilderExtensions.AddCategoryInterceptor(
             services,
@@ -68,6 +77,17 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Transient<IStartupFilter, CronitorStartupFilter>());
         return services;
     }
+
+    /// <summary>
+    /// True for what Kestrel logs at Error after a client went away: a reset or aborted connection,
+    /// and a request body it could not drain because the reset interrupted a read. Kestrel logs the
+    /// last one after the request is over, so no exception filter of the middleware sees it.
+    /// </summary>
+    private static bool IsLostConnectionReport(Exception? exception) =>
+        exception is ConnectionResetException or ConnectionAbortedException
+        || (exception is InvalidOperationException
+            && exception.StackTrace is { } stackTrace
+            && stackTrace.Contains(KestrelBodyDrainFrame, StringComparison.Ordinal));
 
     private static Action<CronitorClient, LogLevel, EventId, Exception?> CreateDeveloperPageInterceptor(IServiceProvider services)
     {
