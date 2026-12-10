@@ -281,6 +281,7 @@ internal sealed class IngestTransport : IDisposable
 
     private async Task RunAsync()
     {
+        CronitorLoggingSuppression.EnterSendFlow();
         while (!_shutdown.IsCancellationRequested)
         {
             try
@@ -415,7 +416,11 @@ internal sealed class IngestTransport : IDisposable
             timeout.CancelAfter(_options.EffectiveIngestTimeout);
             try
             {
-                var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+                // Only the status and the headers are used. An HttpClient reads the whole body
+                // into memory unless it is told not to; a plain invoker never does.
+                var response = http is HttpClient client
+                    ? await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false)
+                    : await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
 
                 // A handler that follows a redirect points the request at the new address.
                 _redirectFollowed = request.RequestUri != target;

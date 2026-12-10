@@ -470,6 +470,178 @@ public class LoggingTests
         Assert.False(ev.TryGetProperty("breadcrumbs", out _));
     }
 
+    [Fact]
+    public void LogParametersAndScopeValuesAreSentAsTextWithoutReadingTheirProperties()
+    {
+        using var harness = new CaptureHarness();
+        using var factory = LoggerFactory.Create(b => b.AddCronitor(harness.Client));
+        var logger = factory.CreateLogger("MyApp.Auth");
+
+        var account = new Account("ada");
+        var actor = new Account("grace");
+        var listed = new Account("joan");
+        var lazy = new LazySequence();
+
+        using (logger.BeginScope(new Dictionary<string, object?> { ["Actor"] = actor, ["Attempt"] = 3 }))
+        {
+            logger.LogError(
+                "Login failed for {Account} from {Addresses} after {Tries} tries, codes {Codes}, seen {Seen}, pending {Pending}",
+                account,
+                new List<string> { "10.0.0.1", "10.0.0.2" },
+                3,
+                new[] { 401, 403 },
+                new object?[] { 1, listed, null },
+                lazy);
+        }
+
+        var ev = harness.Event();
+        var raw = ev.GetRawText();
+        Assert.DoesNotContain("PasswordHash", raw);
+        Assert.DoesNotContain("bcrypt", raw);
+
+        // Nothing but ToString() ran on the objects, and it ran once for the event.
+        Assert.All(new[] { account, actor, listed }, a => Assert.Equal(0, a.GetterCalls));
+        Assert.Equal(1, actor.ToStringCalls);
+        Assert.InRange(account.ToStringCalls, 1, 2); // the framework formats the message, the provider reads the value once
+        Assert.Equal(1, lazy.Enumerations); // by the framework's formatter only
+
+        // SendDefaultPii is off: the IP addresses in the list are masked, the list stays a list.
+        var parameters = ev.GetProperty("logentry").GetProperty("params");
+        Assert.Equal(
+            """["Account(ada)",["[Filtered]","[Filtered]"],3,[401,403],[1,"Account(joan)",null],"LazySequence"]""",
+            parameters.GetRawText());
+
+        var extra = ev.GetProperty("extra");
+        Assert.Equal("Account(ada)", extra.GetProperty("Account").GetString());
+        Assert.Equal("""["[Filtered]","[Filtered]"]""", extra.GetProperty("Addresses").GetRawText());
+        Assert.Equal(3, extra.GetProperty("Tries").GetInt32());
+        Assert.Equal("[401,403]", extra.GetProperty("Codes").GetRawText());
+        Assert.Equal("LazySequence", extra.GetProperty("Pending").GetString());
+        Assert.Equal("Account(grace)", extra.GetProperty("scope").GetProperty("Actor").GetString());
+        Assert.Equal(3, extra.GetProperty("scope").GetProperty("Attempt").GetInt32());
+    }
+
+    [Fact]
+    public async Task AnHttpClientThatLogsItsFailuresDoesNotFeedFailedSendsBackIntoCronitor()
+    {
+        // A port nothing listens on: every send is refused at once.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+
+        ILoggerFactory? factory = null;
+        var handler = new ErrorLoggingHandler(() => factory) { InnerHandler = new SocketsHttpHandler() };
+        using var http = new HttpClient(handler);
+        using var client = new CronitorClient(http, new CronitorOptions
+        {
+            ApiKey = CaptureHarness.ApiKey,
+            IngestKey = CaptureHarness.IngestKey,
+            IngestUrl = $"http://127.0.0.1:{port}",
+            CaptureUnhandledExceptions = false,
+        });
+        using var logging = factory = LoggerFactory.Create(b => b.AddCronitor(client));
+
+        Assert.NotNull(client.CaptureException(new InvalidOperationException("the only real error")));
+
+        // Each flush would let one more generation of "send failed" events through.
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        // One event: the first attempt and the one retry of a refused connection.
+        Assert.InRange(handler.Posts, 1, 2);
+        Assert.Equal(handler.Posts, handler.Logged);
+        client.ConfigureScope(scope => Assert.Empty(scope.Breadcrumbs));
+
+        // The same handler logging outside a Cronitor send is still captured.
+        handler.Log("payment gateway unreachable");
+        Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.InRange(handler.Posts, 2, 4);
+    }
+
+    private sealed class ErrorLoggingHandler : DelegatingHandler
+    {
+        private readonly Func<ILoggerFactory?> _factory;
+        private int _posts;
+        private int _logged;
+
+        public ErrorLoggingHandler(Func<ILoggerFactory?> factory) => _factory = factory;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        public int Logged => Volatile.Read(ref _logged);
+
+        public void Log(string message) =>
+            _factory()?.CreateLogger("MyApp.Http").LogError(new HttpRequestException(message), "HTTP request failed: {Reason}", message);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _posts);
+            try
+            {
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex)
+            {
+                Interlocked.Increment(ref _logged);
+                _factory()?.CreateLogger("MyApp.Http").LogError(ex, "HTTP request to {Host} failed", request.RequestUri?.Host);
+                throw;
+            }
+        }
+    }
+
+    private sealed class Account
+    {
+        private readonly string _name;
+
+        public Account(string name) => _name = name;
+
+        public int GetterCalls { get; private set; }
+
+        public int ToStringCalls { get; private set; }
+
+        public string Name
+        {
+            get
+            {
+                GetterCalls++;
+                return _name;
+            }
+        }
+
+        public string PasswordHash
+        {
+            get
+            {
+                GetterCalls++;
+                return "bcrypt$2b$12$abcdefghijklmnopqrstuv";
+            }
+        }
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+            return $"Account({_name})";
+        }
+    }
+
+    private sealed class LazySequence : IEnumerable<string>
+    {
+        public int Enumerations { get; private set; }
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+            yield return "o-1";
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public override string ToString() => "LazySequence";
+    }
+
     private sealed class ThrowingScope : IEnumerable<KeyValuePair<string, object?>>
     {
         public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
@@ -677,6 +849,9 @@ public class HostingTests
         Assert.Equal("System.InvalidOperationException", exValue.GetProperty("type").GetString());
         Assert.Equal("worker exploded", exValue.GetProperty("value").GetString());
         Assert.Equal("ILogger", exValue.GetProperty("mechanism").GetProperty("type").GetString());
+
+        // Nothing in the application handled it: the host logged it and is stopping because of it.
+        Assert.False(exValue.GetProperty("mechanism").GetProperty("handled").GetBoolean());
         Assert.Contains(
             exValue.GetProperty("stacktrace").GetProperty("frames").EnumerateArray(),
             f => (f.GetProperty("module").GetString() ?? string.Empty).Contains(nameof(CrashingWorker), StringComparison.Ordinal)
@@ -807,45 +982,94 @@ public class HostingTests
     }
 
     [Fact]
-    public void HostLogFilterAllowsCronitorMinimumsAndHonorsCronitorConfigSection()
+    public void HostLogFiltersApplyToCronitorAndTheCronitorConfigSectionOverridesThem()
     {
-        using (var harness = new CaptureHarness())
+        static JsonElement ErrorAfterInformation(CaptureHarness harness, Dictionary<string, string?> logging)
         {
             var builder = Host.CreateApplicationBuilder();
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Logging:LogLevel:Default"] = "Warning",
-            });
+            builder.Configuration.AddInMemoryCollection(logging);
             builder.Services.AddCronitor(harness.Client);
 
             using var host = builder.Build();
             var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp.Orders");
             logger.LogInformation("Loaded order {OrderId}", 1001);
             logger.LogError("Order failed");
+            return harness.Event();
+        }
 
-            var ev = harness.Event();
+        // The host's filter holds Information back, for Cronitor as for every other provider.
+        using (var harness = new CaptureHarness())
+        {
+            var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Warning",
+            });
+            Assert.False(ev.TryGetProperty("breadcrumbs", out _));
+        }
+
+        // The Cronitor section gives Cronitor more than the host default...
+        using (var harness = new CaptureHarness())
+        {
+            var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Warning",
+                ["Logging:Cronitor:LogLevel:Default"] = "Information",
+            });
             var crumb = Assert.Single(ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray());
             Assert.Equal("Loaded order 1001", crumb.GetProperty("message").GetString());
         }
 
+        // ...or less.
         using (var harness = new CaptureHarness())
         {
-            var builder = Host.CreateApplicationBuilder();
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
             {
-                ["Logging:LogLevel:Default"] = "Warning",
+                ["Logging:LogLevel:Default"] = "Information",
                 ["Logging:Cronitor:LogLevel:Default"] = "Error",
             });
-            builder.Services.AddCronitor(harness.Client);
-
-            using var host = builder.Build();
-            var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MyApp.Orders");
-            logger.LogInformation("Filtered by Cronitor section");
-            logger.LogError("Order failed");
-
-            var ev = harness.Event();
             Assert.False(ev.TryGetProperty("breadcrumbs", out _));
         }
+    }
+
+    [Fact]
+    public void FrameworkCategoriesHeldAtWarningByTheHostAddNoBreadcrumbs()
+    {
+        using var harness = new CaptureHarness();
+        var builder = Host.CreateApplicationBuilder();
+
+        // The usual appsettings.json: the application at Information, the noisy framework categories at Warning.
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Logging:LogLevel:Default"] = "Information",
+            ["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning",
+            ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Warning",
+            ["Logging:LogLevel:System.Net.Http.HttpClient"] = "Warning",
+        });
+        builder.Services.AddCronitor(harness.Client);
+
+        using var host = builder.Build();
+        var factory = host.Services.GetRequiredService<ILoggerFactory>();
+        var requests = factory.CreateLogger("Microsoft.AspNetCore.Hosting.Diagnostics");
+        var sql = factory.CreateLogger("Microsoft.EntityFrameworkCore.Database.Command");
+        var http = factory.CreateLogger("System.Net.Http.HttpClient.payments.LogicalHandler");
+        var app = factory.CreateLogger("MyApp.Orders");
+
+        Assert.False(requests.IsEnabled(LogLevel.Information));
+        Assert.False(sql.IsEnabled(LogLevel.Information));
+        Assert.False(http.IsEnabled(LogLevel.Information));
+        Assert.True(app.IsEnabled(LogLevel.Information));
+
+        requests.LogInformation("Request starting HTTP/1.1 GET https://shop.example/pay?card=4111111111111111&session_token=s3cr3t");
+        sql.LogInformation("Executed DbCommand (2ms) [Parameters=[@p0='ada@example.com'], CommandType='Text'] SELECT 1");
+        http.LogInformation("Start processing HTTP request GET https://api.example/charge?api_key=sk_live_abc123");
+        app.LogInformation("Loading order {OrderId}", 1001);
+        http.LogWarning("Slow response from payments");
+        app.LogError("Order failed");
+
+        var crumbs = harness.Event().GetProperty("breadcrumbs").GetProperty("values").EnumerateArray()
+            .Select(c => c.GetProperty("message").GetString())
+            .ToList();
+        Assert.Equal(new[] { "Loading order 1001", "Slow response from payments" }, crumbs);
     }
 
     [Fact]
@@ -875,6 +1099,54 @@ public class HostingTests
 
         Assert.True(disposeWatch.Elapsed < TimeSpan.FromSeconds(1), $"host.Dispose waited {disposeWatch.ElapsedMilliseconds}ms");
         Assert.True(total.Elapsed < TimeSpan.FromSeconds(3), $"host stop + dispose took {total.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public async Task AClientRegistrationThatNeedsTheLoggerFactoryBuildsAndCaptures()
+    {
+        var http = new FakeHttpMessageHandler();
+        var created = 0;
+        var services = new ServiceCollection();
+
+        // The client asks for a logger, the logger factory asks for the Cronitor provider, and
+        // the provider needs the client. IHttpClientFactory.CreateClient has the same shape.
+        services.AddSingleton(sp =>
+        {
+            created++;
+            return new CronitorClient(
+                new CronitorOptions
+                {
+                    ApiKey = CaptureHarness.ApiKey,
+                    IngestKey = CaptureHarness.IngestKey,
+                    CaptureUnhandledExceptions = false,
+                },
+                http,
+                sp.GetRequiredService<ILogger<CronitorClient>>());
+        });
+        services.AddLogging(b => b.SetMinimumLevel(LogLevel.Debug).AddCronitor());
+        using var provider = services.BuildServiceProvider();
+
+        // Resolved on another thread with a time limit: the cycle does not throw, it never returns.
+        var resolving = Task.Run(() => provider.GetRequiredService<ILoggerFactory>());
+        Assert.True(
+            ReferenceEquals(resolving, await Task.WhenAny(resolving, Task.Delay(TimeSpan.FromSeconds(20)))),
+            "building the logger factory did not finish");
+        var logger = (await resolving).CreateLogger("MyApp.Orders");
+        logger.LogDebug("below the breadcrumb level");
+        Assert.Equal(0, created); // the provider asks for the client when it first has something for it
+
+        logger.LogError(new InvalidOperationException("boom"), "Order {Id} failed", 7);
+        Assert.Equal(1, created);
+
+        var client = provider.GetRequiredService<CronitorClient>();
+        Assert.Same(client, provider.GetServices<ILoggerProvider>().OfType<CronitorLoggerProvider>().Single().Client);
+        Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(1, created);
+        lock (http.Requests)
+        {
+            var post = Assert.Single(http.Requests, r => r.Method == HttpMethod.Post);
+            Assert.Equal("Order {Id} failed", SentEnvelope.Parse(post).Event.GetProperty("logentry").GetProperty("message").GetString());
+        }
     }
 
     private sealed class HungHttpServer : IDisposable

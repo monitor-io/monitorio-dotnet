@@ -55,6 +55,7 @@ jobs:
           done
       - name: Run Tests
         run: dotnet test --configuration Release
+      # Writes out/*.nupkg, and for Cronitor.Sdk its symbol package out/*.snupkg; the push below sends both.
       - name: Pack
         run: |
           for project in src/*/*.csproj; do

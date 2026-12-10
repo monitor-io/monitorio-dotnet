@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Rewrite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Cronitor.AspNetCore.Tests;
@@ -21,6 +22,15 @@ public sealed class TestOrdersController : ControllerBase
     [HttpPost("{id:int}/explode")]
     public IActionResult Explode(int id) =>
         throw new InvalidOperationException($"mvc order {id} exploded");
+
+    [HttpGet("{id:int}/review")]
+    public IActionResult Review(int id, [FromServices] CronitorClient client)
+    {
+        client.SetTag("order", $"o-{id}");
+        client.AddBreadcrumb($"order {id} reviewed", category: "orders");
+        client.CaptureMessage($"order {id} needs review", new CaptureOptions { Level = CaptureLevel.Warning });
+        return Ok(id);
+    }
 }
 
 public sealed class ConventionalHomeController : Controller
@@ -90,7 +100,7 @@ public class AspNetCoreMiddlewareTests
         var req = syncEv.GetProperty("request");
         Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/orders/42/checkout", req.GetProperty("url").GetString());
         Assert.Equal("GET", req.GetProperty("method").GetString());
-        Assert.Equal("page=2&password=[Filtered]", req.GetProperty("query_string").GetString());
+        Assert.Equal("page=[Filtered]&password=[Filtered]", req.GetProperty("query_string").GetString());
 
         var crumbs = syncEv.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
         var httpCrumb = Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
@@ -173,6 +183,114 @@ public class AspNetCoreMiddlewareTests
         // Captured manually then rethrown: deduplicated to a single event.
         Assert.Equal("GET /items/{id:int}/capture-and-throw", envelopes[2].Event.GetProperty("transaction").GetString());
         Assert.Equal("once 5", Assert.Single(envelopes[2].Exceptions.EnumerateArray()).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public async Task MessageCapturedInMinimalApiEndpointCarriesRequestTagAndBreadcrumbWithoutPii()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.MapGet("/reports/{id:int}/notice", (int id, CronitorClient client) =>
+                {
+                    client.SetTag("report", $"r-{id}");
+                    client.AddBreadcrumb($"report {id} loaded", category: "reports");
+                    client.CaptureMessage($"report {id} is stale", new CaptureOptions { Level = CaptureLevel.Warning });
+                    return Results.Ok(id);
+                });
+            });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/reports/7/notice?page=2&token=t1");
+        request.Headers.TryAddWithoutValidation("User-Agent", "CronitorTest/1.0");
+        request.Headers.TryAddWithoutValidation("Cookie", "session_id=cookie-secret");
+        request.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.5");
+        using var response = await app.Http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await app.Http.GetAsync("/reports/8/notice")).StatusCode);
+
+        // One event for each request, and it is a message: no exception, no mechanism, no stack trace.
+        var envelopes = app.Harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+        var ev = envelopes[0].Event;
+        Assert.Equal("report 7 is stale", ev.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.Equal("warning", ev.GetProperty("level").GetString());
+        Assert.False(ev.TryGetProperty("exception", out _));
+        Assert.DoesNotContain("mechanism", ev.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("stacktrace", ev.GetRawText(), StringComparison.Ordinal);
+
+        // The request data an error event of this request carries.
+        Assert.Equal("GET /reports/{id:int}/notice", ev.GetProperty("transaction").GetString());
+        var req = ev.GetProperty("request");
+        Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/reports/7/notice", req.GetProperty("url").GetString());
+        Assert.Equal("GET", req.GetProperty("method").GetString());
+        Assert.Equal("page=[Filtered]&token=[Filtered]", req.GetProperty("query_string").GetString());
+        Assert.Equal("CronitorTest/1.0", req.GetProperty("headers").GetProperty("User-Agent").GetString());
+        Assert.False(string.IsNullOrEmpty(envelopes[0].Tag("RequestId")));
+
+        Assert.Equal("r-7", envelopes[0].Tag("report"));
+        var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        var httpCrumb = Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
+        Assert.Equal("GET /reports/7/notice", httpCrumb.GetProperty("message").GetString());
+        Assert.Single(crumbs, c => c.GetProperty("message").GetString() == "report 7 loaded");
+
+        // PII defaults: no user, no cookies, no client address.
+        Assert.False(ev.TryGetProperty("user", out _));
+        Assert.False(req.TryGetProperty("cookies", out _));
+        Assert.False(req.GetProperty("headers").TryGetProperty("Cookie", out _));
+        Assert.False(req.GetProperty("headers").TryGetProperty("X-Forwarded-For", out _));
+        Assert.False(req.GetProperty("env").TryGetProperty("REMOTE_ADDR", out _));
+        Assert.DoesNotContain("cookie-secret", ev.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.5", ev.GetRawText(), StringComparison.Ordinal);
+
+        // The next request starts clean: it has its own tag and none of the first one's breadcrumbs.
+        var next = envelopes[1];
+        Assert.Equal("report 8 is stale", next.Event.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.EndsWith("/reports/8/notice", next.Event.GetProperty("request").GetProperty("url").GetString());
+        Assert.False(next.Event.GetProperty("request").TryGetProperty("query_string", out _));
+        Assert.Equal("r-8", next.Tag("report"));
+        Assert.NotEqual(envelopes[0].Tag("RequestId"), next.Tag("RequestId"));
+        var nextCrumbs = next.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Equal("GET /reports/8/notice", Assert.Single(nextCrumbs, c => c.GetProperty("category").GetString() == "http").GetProperty("message").GetString());
+        Assert.DoesNotContain(nextCrumbs, c => c.GetProperty("message").GetString() == "report 7 loaded");
+    }
+
+    [Fact]
+    public async Task MessageCapturedInMvcControllerActionCarriesRouteRequestTagAndBreadcrumbWithoutPii()
+    {
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b => b.Services.AddControllers().AddApplicationPart(typeof(TestOrdersController).Assembly),
+            configureApp: web => web.MapControllers());
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/mvc/orders/19/review?page=3");
+        request.Headers.TryAddWithoutValidation("Cookie", "session_id=cookie-secret");
+        request.Headers.TryAddWithoutValidation("X-Real-IP", "203.0.113.5");
+        using var response = await app.Http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var envelope = Assert.Single(app.Harness.Envelopes());
+        var ev = envelope.Event;
+        Assert.Equal("order 19 needs review", ev.GetProperty("message").GetProperty("formatted").GetString());
+        Assert.Equal("warning", ev.GetProperty("level").GetString());
+        Assert.False(ev.TryGetProperty("exception", out _));
+        Assert.DoesNotContain("mechanism", ev.GetRawText(), StringComparison.Ordinal);
+
+        Assert.Equal("GET /mvc/orders/{id:int}/review", ev.GetProperty("transaction").GetString());
+        Assert.Equal("TestOrders", envelope.Tag("route.controller"));
+        Assert.Equal("Review", envelope.Tag("route.action"));
+        var req = ev.GetProperty("request");
+        Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/mvc/orders/19/review", req.GetProperty("url").GetString());
+        Assert.Equal("GET", req.GetProperty("method").GetString());
+        Assert.Equal("page=[Filtered]", req.GetProperty("query_string").GetString());
+
+        Assert.Equal("o-19", envelope.Tag("order"));
+        var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
+        Assert.Single(crumbs, c => c.GetProperty("message").GetString() == "order 19 reviewed");
+
+        Assert.False(ev.TryGetProperty("user", out _));
+        Assert.False(req.TryGetProperty("cookies", out _));
+        Assert.DoesNotContain("cookie-secret", ev.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.5", ev.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -284,8 +402,9 @@ public class AspNetCoreMiddlewareTests
             Assert.False(r.TryGetProperty("cookies", out _));
 
             var qs = r.GetProperty("query_string").GetString()!;
-            Assert.Contains("page=1", qs);
-            Assert.Contains("author=ada", qs);
+            // Without personal data no query value is sent, only the names.
+            Assert.Contains("page=[Filtered]", qs);
+            Assert.Contains("author=[Filtered]", qs);
             foreach (var key in new[]
                      {
                          "password", "passwd", "secret", "token", "api_key", "apikey", "access_token",
@@ -633,6 +752,125 @@ public class AspNetCoreMiddlewareTests
     }
 
     [Fact]
+    public async Task MessagesCapturedAfterAwaitInConcurrentRequestsKeepTheirOwnRequestTagAndBreadcrumb()
+    {
+        var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredCount = 0;
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureApp: web =>
+            {
+                web.MapGet("/rooms/{name}/notice", async (string name, CronitorClient client) =>
+                {
+                    client.SetTag("room", name);
+                    client.AddBreadcrumb($"entered-{name}", category: "rooms");
+
+                    if (Interlocked.Increment(ref enteredCount) == 2)
+                    {
+                        bothEntered.TrySetResult();
+                    }
+
+                    // Both requests are in flight here. Each one resumes on a thread-pool thread.
+                    await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await Task.Delay(10);
+                    client.CaptureMessage($"notice-{name}", new CaptureOptions { Level = CaptureLevel.Warning });
+                    return Results.Ok(name);
+                });
+            });
+
+        var responses = await Task.WhenAll(
+            app.Http.GetAsync("/rooms/alpha/notice?seat=1"),
+            app.Http.GetAsync("/rooms/beta/notice?seat=2"));
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+
+        var envelopes = app.Harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+
+        foreach (var (name, other, seat) in new[] { ("alpha", "beta", "1"), ("beta", "alpha", "2") })
+        {
+            var envelope = Assert.Single(
+                envelopes,
+                e => e.Event.GetProperty("message").GetProperty("formatted").GetString() == $"notice-{name}");
+            var ev = envelope.Event;
+            Assert.Equal("warning", ev.GetProperty("level").GetString());
+            Assert.False(ev.TryGetProperty("exception", out _));
+
+            Assert.Equal("GET /rooms/{name}/notice", ev.GetProperty("transaction").GetString());
+            var req = ev.GetProperty("request");
+            Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/rooms/{name}/notice", req.GetProperty("url").GetString());
+            Assert.Equal("GET", req.GetProperty("method").GetString());
+            Assert.Equal("seat=[Filtered]", req.GetProperty("query_string").GetString());
+
+            Assert.Equal(name, envelope.Tag("room"));
+            var crumbs = ev.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+            var httpCrumb = Assert.Single(crumbs, c => c.GetProperty("category").GetString() == "http");
+            Assert.Equal($"GET /rooms/{name}/notice", httpCrumb.GetProperty("message").GetString());
+            Assert.Single(crumbs, c => c.GetProperty("message").GetString() == $"entered-{name}");
+            Assert.DoesNotContain(crumbs, c => c.GetProperty("message").GetString() == $"entered-{other}");
+        }
+
+        Assert.NotEqual(envelopes[0].Tag("RequestId"), envelopes[1].Tag("RequestId"));
+    }
+
+    [Fact]
+    public async Task MessageCapturedInBackgroundServiceKeepsItsScopeApartFromRequestInFlight()
+    {
+        var sweep = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var swept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var app = await KestrelTestApp.StartAsync(
+            configureBuilder: b => b.Services.AddHostedService(
+                sp => new SweepWorker(sp.GetRequiredService<CronitorClient>(), sweep, swept)),
+            configureApp: web =>
+            {
+                web.MapGet("/tenants/{name}/busy", async (string name, CronitorClient client) =>
+                {
+                    client.SetTag("tenant", name);
+                    client.AddBreadcrumb($"busy-{name}", category: "tenants");
+
+                    // The worker does its sweep while this request is in flight.
+                    sweep.TrySetResult();
+                    await swept.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    client.CaptureMessage($"tenant {name} is slow", new CaptureOptions { Level = CaptureLevel.Warning });
+                    return Results.Ok(name);
+                });
+            });
+
+        Assert.Equal(HttpStatusCode.OK, (await app.Http.GetAsync("/tenants/alpha/busy")).StatusCode);
+
+        var envelopes = app.Harness.Envelopes();
+        Assert.Equal(2, envelopes.Count);
+
+        // The worker's event is a message with the worker's tag and breadcrumb, and nothing of the request.
+        var worker = Assert.Single(
+            envelopes,
+            e => e.Event.GetProperty("message").GetProperty("formatted").GetString() == "sweep found stale rows");
+        Assert.Equal("warning", worker.Event.GetProperty("level").GetString());
+        Assert.False(worker.Event.TryGetProperty("exception", out _));
+        Assert.False(worker.Event.TryGetProperty("request", out _));
+        Assert.False(worker.Event.TryGetProperty("transaction", out _));
+        Assert.Equal("sweep", worker.Tag("worker"));
+        Assert.Null(worker.Tag("tenant"));
+        Assert.Null(worker.Tag("RequestId"));
+        var workerCrumbs = worker.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Single(workerCrumbs, c => c.GetProperty("message").GetString() == "sweep started");
+        Assert.DoesNotContain(workerCrumbs, c => c.GetProperty("category").GetString() == "http");
+        Assert.DoesNotContain(workerCrumbs, c => c.GetProperty("message").GetString() == "busy-alpha");
+
+        // The request's event has the request, and nothing of the worker.
+        var request = Assert.Single(
+            envelopes,
+            e => e.Event.GetProperty("message").GetProperty("formatted").GetString() == "tenant alpha is slow");
+        Assert.Equal("GET /tenants/{name}/busy", request.Event.GetProperty("transaction").GetString());
+        Assert.EndsWith("/tenants/alpha/busy", request.Event.GetProperty("request").GetProperty("url").GetString());
+        Assert.Equal("alpha", request.Tag("tenant"));
+        Assert.Null(request.Tag("worker"));
+        var requestCrumbs = request.Event.GetProperty("breadcrumbs").GetProperty("values").EnumerateArray().ToList();
+        Assert.Single(requestCrumbs, c => c.GetProperty("message").GetString() == "busy-alpha");
+        Assert.DoesNotContain(requestCrumbs, c => c.GetProperty("message").GetString() == "sweep started");
+    }
+
+    [Fact]
     public async Task ProxyPiiHeadersSensitiveNamesRefererAndAnonymousClaimsUserFiltering()
     {
         static void MapEndpoints(WebApplication web)
@@ -731,9 +969,10 @@ public class AspNetCoreMiddlewareTests
 
             var request = ev.GetProperty("request");
             var qs = request.GetProperty("query_string").GetString()!;
-            Assert.Contains("keyword=hello", qs);
-            Assert.Contains("country_code=US", qs);
-            Assert.Contains("zipcode=94107", qs);
+            // Without personal data no query value is sent, only the names.
+            Assert.Contains("keyword=[Filtered]", qs);
+            Assert.Contains("country_code=[Filtered]", qs);
+            Assert.Contains("zipcode=[Filtered]", qs);
             foreach (var key in new[]
                      {
                          "code", "otp", "passcode", "passphrase", "assertion", "client_assertion",
@@ -766,9 +1005,9 @@ public class AspNetCoreMiddlewareTests
             Assert.Equal("corr-1", headers.GetProperty("X-Correlation-ID").GetString());
             Assert.Equal("navigate", headers.GetProperty("Sec-Fetch-Mode").GetString());
             Assert.Equal(
-                "https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=2#top, https://app.example.com/next?token=[Filtered]&ok=1",
+                "https://app.example.com/reset?token=[Filtered];session=[Filtered]&password=[Filtered]&page=[Filtered]#top, https://app.example.com/next?token=[Filtered]&ok=[Filtered]",
                 headers.GetProperty("Referer").GetString());
-            Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=1", headers.GetProperty("Origin").GetString());
+            Assert.Equal("https://app.example.com?jwt=[Filtered]&ok=[Filtered]", headers.GetProperty("Origin").GetString());
 
             await app.Http.PostAsync("/form", new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -1437,7 +1676,9 @@ public class AspNetCoreMiddlewareTests
             ("hotpink", false),
         };
 
+        // The name rules are under test, so personal data is on: without it every query value is filtered.
         await using var app = await KestrelTestApp.StartAsync(
+            configureCore: o => o.SendDefaultPii = true,
             configureAspNetCore: a => a.CaptureRequestBody = true,
             configureApp: web =>
             {
@@ -1588,6 +1829,29 @@ public class AspNetCoreMiddlewareTests
             ),
         };
 
+        // Without personal data every query value is filtered; null where the header is not sent at all.
+        var expectedWithoutPii = new string?[]
+        {
+            "https://app.example/search?tags=[Filtered]&token=[Filtered]",
+            "https://app.example/files?paths=[Filtered]&token=[Filtered]",
+            "https://app.example/files?paths=[Filtered]&access_token=[Filtered]",
+            "https://app.example/cb?allowed=[Filtered]&client_secret=[Filtered]",
+            "https://app.example/#/reset?dirs=[Filtered]&code=[Filtered]",
+            "https://app.example/?x=[Filtered]&session=[Filtered]",
+            null,
+            null,
+            "https://app.example/files?paths=[Filtered]&token=[Filtered]&ok=[Filtered]",
+            null,
+            "https://app.example/login?password=[Filtered]",
+            "https://app.example/cb?token=[Filtered]",
+            "https://app.example/cb?token=[Filtered]",
+            "https://app.example/cb?client_secret=[Filtered]",
+            null,
+            "https://a/?x=[Filtered]",
+            null,
+        };
+        Assert.Equal(cases.Length, expectedWithoutPii.Length);
+
         await using var app = await KestrelTestApp.StartAsync(
             configureCore: o => o.SendDefaultPii = sendDefaultPii,
             configureApp: web => web.MapGet("/boom", () => { throw new InvalidOperationException("boom"); }));
@@ -1612,7 +1876,7 @@ public class AspNetCoreMiddlewareTests
             }
             else
             {
-                Assert.Equal(expected, headers.GetProperty(header).GetString());
+                Assert.Equal(sendDefaultPii ? expected : expectedWithoutPii[i], headers.GetProperty(header).GetString());
             }
 
             Assert.DoesNotContain("SECRET", headers.GetRawText(), StringComparison.Ordinal);
@@ -1757,6 +2021,34 @@ public class AspNetCoreMiddlewareTests
             throw new InvalidOperationException("startup constructor boom");
 
         public Task InvokeAsync(HttpContext context) => Task.CompletedTask;
+    }
+
+    private sealed class SweepWorker : BackgroundService
+    {
+        private readonly CronitorClient _client;
+        private readonly TaskCompletionSource _sweep;
+        private readonly TaskCompletionSource _swept;
+
+        public SweepWorker(CronitorClient client, TaskCompletionSource sweep, TaskCompletionSource swept)
+        {
+            _client = client;
+            _sweep = sweep;
+            _swept = swept;
+        }
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await _sweep.Task.WaitAsync(stoppingToken);
+            using (_client.PushScope())
+            {
+                _client.SetTag("worker", "sweep");
+                _client.AddBreadcrumb("sweep started", category: "worker");
+                await Task.Delay(10, stoppingToken);
+                _client.CaptureMessage("sweep found stale rows", new CaptureOptions { Level = CaptureLevel.Warning });
+            }
+
+            _swept.TrySetResult();
+        }
     }
 
     private static async Task<List<SentEnvelope>> WaitForEnvelopesAsync(CaptureHarness harness, int expectedCount)
