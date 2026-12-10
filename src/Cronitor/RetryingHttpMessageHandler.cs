@@ -44,7 +44,7 @@ public sealed class RetryingHttpMessageHandler : DelegatingHandler
 
     /// <summary>
     /// Marks a request whose connection error is thrown at the first attempt, for a sender that
-    /// then tries another host. Its 5xx responses are retried like any other.
+    /// tries each of several hosts once. Its 5xx responses are retried like any other.
     /// </summary>
     internal static void SkipConnectionRetries(HttpRequestMessage request) =>
         ConnectionRetriesSkipped.Add(request, request);

@@ -36,19 +36,18 @@ internal sealed class IngestHosts
     /// <summary>
     /// Sends one request to the first of <paramref name="hosts"/> that answers: the remembered
     /// host when it is one of them, then the others in order. <paramref name="send"/> gets a
-    /// base URL and whether another host follows it. Without an HTTP response the next host is
-    /// tried; any response is returned, and so is thrown what the last host fails with.
+    /// base URL and is called once for a host. Without an HTTP response the next host is tried;
+    /// any response is returned, and so is thrown what the last host fails with.
     /// </summary>
-    public async Task<HttpResponseMessage> SendAsync(string[] hosts, Func<string, bool, Task<HttpResponseMessage>> send)
+    public async Task<HttpResponseMessage> SendAsync(string[] hosts, Func<string, Task<HttpResponseMessage>> send)
     {
         var start = Start(hosts);
         for (var attempt = 0; ; attempt++)
         {
             var index = attempt == 0 ? start : attempt <= start ? attempt - 1 : attempt;
-            var hasNext = attempt < hosts.Length - 1;
             try
             {
-                var response = await send(hosts[index], hasNext).ConfigureAwait(false);
+                var response = await send(hosts[index]).ConfigureAwait(false);
                 if (attempt > 0)
                 {
                     // The first host of the list needs no memory to be where requests start.
@@ -57,7 +56,7 @@ internal sealed class IngestHosts
 
                 return response;
             }
-            catch (Exception ex) when (hasNext && NoResponse(ex))
+            catch (Exception ex) when (attempt < hosts.Length - 1 && NoResponse(ex))
             {
             }
         }

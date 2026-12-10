@@ -398,11 +398,12 @@ internal sealed class IngestTransport : IDisposable
 
     /// <summary>
     /// Posts one envelope to the first of the credentials' hosts that answers. Each attempt gets
-    /// the ingest timeout. On the last host a connection failure is tried again
-    /// <see cref="ConnectionRetries"/> time, a response or a timeout never.
+    /// the ingest timeout. With several hosts each gets one attempt; a single host is tried again
+    /// <see cref="ConnectionRetries"/> time after a connection failure, never after a response or
+    /// a timeout.
     /// </summary>
     private Task<HttpResponseMessage> PostAsync(IngestCredentials credentials, byte[] body) =>
-        _hosts.SendAsync(credentials.Hosts, (host, hasNext) => PostAsync(new Uri(host + "/e"), credentials, body, hasNext ? 0 : ConnectionRetries));
+        _hosts.SendAsync(credentials.Hosts, host => PostAsync(new Uri(host + "/e"), credentials, body, credentials.Hosts.Length > 1 ? 0 : ConnectionRetries));
 
     private async Task<HttpResponseMessage> PostAsync(Uri target, IngestCredentials credentials, byte[] body, int connectionRetries)
     {

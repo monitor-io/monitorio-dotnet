@@ -72,10 +72,11 @@ public sealed class Monitor
         try
         {
             var query = CronitorClient.BuildQuery(BuildPingParameters(options ?? new PingOptions()));
-            using var response = await _client.Hosts.SendAsync(IngestHosts.Pings(_client.Options.IngestUrl), async (host, hasNext) =>
+            var hosts = IngestHosts.Pings(_client.Options.IngestUrl);
+            using var response = await _client.Hosts.SendAsync(hosts, async host =>
             {
                 using var request = _client.Request(HttpMethod.Get, CronitorClient.PingUrl(host, pingKey!, Key) + query, pingKey, ApiVersion, authenticated: false);
-                if (hasNext)
+                if (hosts.Length > 1)
                 {
                     RetryingHttpMessageHandler.SkipConnectionRetries(request);
                 }

@@ -73,17 +73,17 @@ public class TransportTests
     {
         var secret = new HttpRequestException($"POST failed for {CaptureHarness.IngestKey} and {CaptureHarness.ApiKey}");
         using var harness = new CaptureHarness();
-        harness.Http.Throw(secret).Throw(secret).Throw(secret).Respond(HttpStatusCode.InternalServerError)
+        harness.Http.Throw(secret).Throw(secret).Respond(HttpStatusCode.InternalServerError)
             .Respond(HttpStatusCode.OK)
             .Respond(HttpStatusCode.BadGateway);
 
-        // A connection failure moves on to the second host, which is tried twice.
+        // The first event gets one attempt on each of the two hosts.
         foreach (var message in new[] { "one", "two", "three", "four" })
         {
             harness.Client.CaptureMessage(message);
         }
 
-        Assert.Equal(6, harness.Envelopes().Count);
+        Assert.Equal(5, harness.Envelopes().Count);
         Assert.Equal(2, harness.Log.Entries.Count);
         Assert.Contains("HttpRequestException", harness.Log.Entries[0].Message);
         Assert.Contains("HTTP 502", harness.Log.Entries[1].Message);

@@ -23,9 +23,10 @@ All notable changes to this project are documented in this file.
   `https://ingest.monitor.io`. EU accounts set `https://eu.ingest.monitor.io`;
   `https://eu.cronitor.link` still works and is treated the same. An `IngestUrl` of
   `https://cronitor.link` also starts at `https://ingest.monitor.io`.
-- A connection failure on an ingest host that has a fallback is not retried on that host. The
-  last host tried keeps its retries: 3 for a ping, 1 for an error event. Retries of 5xx responses
-  are unchanged.
+- A ping or an error event that gets no HTTP response from one of Cronitor's ingest hosts is
+  not sent to that host again: each host of the region is tried once, so a request waits at most
+  `IngestTimeout` for each of them. An `IngestUrl` that is used alone keeps its retries: 3 for a
+  ping, 1 for an error event. Retries of 5xx responses are unchanged.
 - A ping without an `ApiKey` and without an `IngestKey` logs "No API key or ingest key
   detected".
 - The key that pings are sent with, the `IngestKey` when there is no `ApiKey`, is the one

@@ -83,8 +83,9 @@ public sealed class CronitorOptions
     /// goes to the next host of the same region: pings to <c>https://ingest.monitor.io</c>,
     /// <c>https://cronitor.link</c>, then <c>https://cronitor.io</c>, error events to the first
     /// two, and in the EU both to <c>https://eu.ingest.monitor.io</c>, then
-    /// <c>https://eu.cronitor.link</c>. A later host that answered is tried first for the next
-    /// 5 minutes. Any other URL, such as a proxy, is used alone.
+    /// <c>https://eu.cronitor.link</c>. Each host is tried once, so a request waits at most
+    /// <see cref="IngestTimeout"/> for each of them. A later host that answered is tried first
+    /// for the next 5 minutes. Any other URL, such as a proxy, is used alone.
     /// </para>
     /// </summary>
     public string IngestUrl { get; set; }
@@ -92,7 +93,8 @@ public sealed class CronitorOptions
     /// <summary>
     /// Time allowed for each telemetry ping and each error event request, from
     /// <c>CRONITOR_INGEST_TIMEOUT</c> (seconds). Defaults to 5 seconds, which is also used when
-    /// the value is not a positive duration.
+    /// the value is not a positive duration. It applies to each host that <see cref="IngestUrl"/>
+    /// stands for.
     /// </summary>
     public TimeSpan IngestTimeout { get; set; }
 
@@ -154,7 +156,10 @@ public sealed class CronitorOptions
     /// <summary>Base URL for the Monitor API. Overridable so tests can target a local server.</summary>
     public string MonitorApiBaseUrl { get; set; } = DefaultMonitorApiBaseUrl;
 
-    /// <summary>Number of retries on connection errors and 5xx responses.</summary>
+    /// <summary>
+    /// Number of retries on connection errors and 5xx responses. A ping to Cronitor's own
+    /// ingest hosts is not retried on a connection error: it goes to the next host.
+    /// </summary>
     public int Retries { get; set; } = 3;
 
     /// <summary>Base delay for exponential backoff between retries.</summary>

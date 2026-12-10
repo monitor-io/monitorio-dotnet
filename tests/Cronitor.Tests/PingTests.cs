@@ -147,9 +147,13 @@ public class PingTests
     }
 
     [Fact]
-    public async Task Ping_retries_connection_errors_and_5xx()
+    public async Task Ping_to_a_single_host_retries_connection_errors_and_5xx()
     {
-        var (client, http, _) = Build(o => o.RetryBackoff = TimeSpan.Zero);
+        var (client, http, _) = Build(o =>
+        {
+            o.RetryBackoff = TimeSpan.Zero;
+            o.IngestUrl = "https://proxy.example";
+        });
         http.Throw(new HttpRequestException("connection reset"))
             .Respond(HttpStatusCode.BadGateway)
             .Respond(HttpStatusCode.OK);
