@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Cronitor;
 using Cronitor.AspNetCore;
 using Microsoft.AspNetCore.Diagnostics;
@@ -70,9 +71,19 @@ public static class CronitorAspNetCoreServiceCollectionExtensions
 
     private static Action<CronitorClient, LogLevel, EventId, Exception?> CreateDeveloperPageInterceptor(IServiceProvider services)
     {
-        var options = services.GetService<IOptions<CronitorAspNetCoreOptions>>()?.Value ?? new CronitorAspNetCoreOptions();
+        CronitorAspNetCoreOptions? cachedOptions = null;
         return (client, logLevel, eventId, exception) =>
+        {
+            var options = Volatile.Read(ref cachedOptions);
+            if (options is null)
+            {
+                var resolved = services.GetService<IOptions<CronitorAspNetCoreOptions>>()?.Value
+                    ?? new CronitorAspNetCoreOptions();
+                options = Interlocked.CompareExchange(ref cachedOptions, resolved, null) ?? resolved;
+            }
+
             CronitorMiddleware.HandleDeveloperPageLog(client, options, logLevel, eventId, exception);
+        };
     }
 
     private sealed class CronitorAspNetCoreOptionsSetup : IConfigureOptions<CronitorAspNetCoreOptions>

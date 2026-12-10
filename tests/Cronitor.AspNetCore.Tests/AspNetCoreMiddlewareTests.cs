@@ -1661,6 +1661,81 @@ public class AspNetCoreMiddlewareTests
         Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AspNetCoreOptionsDependingOnLoggingBuildWithoutHangingAndCaptureDevelopmentUnhandledOnce(bool useGenericLogger)
+    {
+        using var ingest = new LoopbackIngestServer();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = "Development",
+        });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.UseCronitor(o =>
+        {
+            o.IngestKey = CaptureHarness.IngestKey;
+            o.IngestUrl = ingest.Url;
+            o.CaptureUnhandledExceptions = false;
+        });
+
+        var optionsBuilder = builder.Services.AddOptions<CronitorAspNetCoreOptions>();
+        if (useGenericLogger)
+        {
+            optionsBuilder.Configure<ILogger<AspNetCoreMiddlewareTests>>((o, logger) =>
+            {
+                o.FilterRequest = ctx =>
+                {
+                    logger.LogDebug("filter {Path}", ctx.Request.Path);
+                    return ctx.Request.Path.StartsWithSegments("/health");
+                };
+                o.AddExceptionFilter<CustomIgnoredException>();
+            });
+        }
+        else
+        {
+            optionsBuilder.Configure<ILoggerFactory>((o, loggerFactory) =>
+            {
+                var logger = loggerFactory.CreateLogger("FilterLog");
+                o.FilterRequest = ctx =>
+                {
+                    logger.LogDebug("filter {Path}", ctx.Request.Path);
+                    return ctx.Request.Path.StartsWithSegments("/health");
+                };
+                o.AddExceptionFilter<CustomIgnoredException>();
+            });
+        }
+
+        var buildTask = Task.Run(() => builder.Build());
+        var completed = await Task.WhenAny(buildTask, Task.Delay(TimeSpan.FromSeconds(10)));
+        Assert.True(ReferenceEquals(completed, buildTask), "WebApplicationBuilder.Build() timed out.");
+
+        await using var app = await buildTask;
+        app.MapGet("/health/boom", () => { throw new InvalidOperationException("health boom"); });
+        app.MapGet("/ignored", () => { throw new CustomIgnoredException("ignored boom"); });
+        app.MapGet("/dev/{id:int}", (int id) => { throw new InvalidOperationException($"dev boom {id}"); });
+        await app.StartAsync();
+
+        var address = app.Services.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()
+            .Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()!
+            .Addresses.First();
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await http.GetAsync("/health/boom")).StatusCode);
+        Assert.Equal(HttpStatusCode.InternalServerError, (await http.GetAsync("/ignored")).StatusCode);
+        Assert.Equal(HttpStatusCode.InternalServerError, (await http.GetAsync("/dev/42")).StatusCode);
+
+        await app.StopAsync();
+
+        var envelope = Assert.Single(ingest.Envelopes);
+        Assert.Equal("GET /dev/{id:int}", envelope.Event.GetProperty("transaction").GetString());
+        var ex = Assert.Single(envelope.Exceptions.EnumerateArray());
+        Assert.Equal("dev boom 42", ex.GetProperty("value").GetString());
+        Assert.Equal("AspNetCore.UnhandledException", ex.GetProperty("mechanism").GetProperty("type").GetString());
+        Assert.False(ex.GetProperty("mechanism").GetProperty("handled").GetBoolean());
+    }
+
     private sealed class ShortCircuitDeveloperPageFilter : IDeveloperPageExceptionFilter
     {
         public async Task HandleExceptionAsync(ErrorContext errorContext, Func<ErrorContext, Task> next)
