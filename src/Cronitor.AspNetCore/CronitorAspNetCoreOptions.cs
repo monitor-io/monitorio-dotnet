@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 
 namespace Cronitor.AspNetCore;
@@ -31,8 +33,10 @@ public sealed class CronitorAspNetCoreOptions
     /// <summary>
     /// Predicates evaluated when the middleware intercepts an unhandled exception. If any predicate
     /// returns <c>true</c>, the exception is not captured (it is still rethrown unchanged). By
-    /// default, ignores <see cref="OperationCanceledException"/> when
-    /// <see cref="HttpContext.RequestAborted"/> is cancelled, and <see cref="BadHttpRequestException"/>.
+    /// default, ignores <see cref="BadHttpRequestException"/> and what a client that went away
+    /// leaves behind: <see cref="OperationCanceledException"/> and <see cref="IOException"/> when
+    /// <see cref="HttpContext.RequestAborted"/> is cancelled, and
+    /// <see cref="ConnectionResetException"/> and <see cref="ConnectionAbortedException"/> always.
     /// </summary>
     public IList<Func<Exception, HttpContext, bool>> ExceptionFilters { get; set; } = CreateDefaultExceptionFilters();
 
@@ -64,5 +68,14 @@ public sealed class CronitorAspNetCoreOptions
             static (exception, context) =>
                 exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested,
             static (exception, _) => exception is BadHttpRequestException,
+
+            // The client closed or reset the connection while the application read the request
+            // or wrote the response. The server reports that as one of its connection exceptions,
+            // or as an IOException on a request that is already aborted (ASP.NET Core's own
+            // exception handler treats the same pair as a client disconnect). The connection
+            // exceptions are checked without the token: the server cancels it a moment later.
+            static (exception, context) =>
+                exception is ConnectionResetException or ConnectionAbortedException
+                || (exception is IOException && context.RequestAborted.IsCancellationRequested),
         };
 }
