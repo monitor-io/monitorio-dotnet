@@ -197,7 +197,7 @@ public class LoggingTests
             new CronitorOptions
             {
                 ApiKey = null,
-                IngestKey = CaptureHarness.IngestKey,
+                IngestKey = null,
                 CaptureUnhandledExceptions = false,
                 RetryBackoff = TimeSpan.Zero,
             },

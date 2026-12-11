@@ -24,7 +24,7 @@ public class IngestSettingsTests
         var options = new CronitorOptions();
 
         Assert.Null(options.IngestKey);
-        Assert.Equal("https://cronitor.link", options.IngestUrl);
+        Assert.Equal("https://ingest.monitor.io", options.IngestUrl);
         Assert.Equal(TimeSpan.FromSeconds(5), options.IngestTimeout);
         Assert.Null(options.Release);
         Assert.True(options.CaptureExceptions);
@@ -71,12 +71,12 @@ public class IngestSettingsTests
     }
 
     [Theory]
-    [InlineData("https://eu.cronitor.link", "https://eu.cronitor.link/p")]
-    [InlineData("https://eu.cronitor.link/", "https://eu.cronitor.link/p")]
-    [InlineData("eu.cronitor.link", "https://eu.cronitor.link/p")]
+    [InlineData("https://proxy.example", "https://proxy.example/p")]
+    [InlineData("https://proxy.example/", "https://proxy.example/p")]
+    [InlineData("proxy.example", "https://proxy.example/p")]
     [InlineData("localhost:8080/base/", "https://localhost:8080/base/p")]
     [InlineData("http://127.0.0.1:9000/ingest", "http://127.0.0.1:9000/ingest/p")]
-    [InlineData("  ", "https://cronitor.link/p")]
+    [InlineData("  ", "https://ingest.monitor.io/p")]
     public async Task Pings_follow_the_ingest_url(string ingestUrl, string expectedBase)
     {
         var http = new FakeHttpMessageHandler();

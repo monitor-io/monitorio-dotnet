@@ -16,7 +16,7 @@ public class CaptureTests
 
         var envelope = Assert.Single(harness.Envelopes());
         Assert.Matches("^[0-9a-f]{32}$", eventId);
-        Assert.Equal("https://cronitor.link/e", envelope.Request.Uri.AbsoluteUri);
+        Assert.Equal("https://ingest.monitor.io/e", envelope.Request.Uri.AbsoluteUri);
         Assert.Equal("application/x-sentry-envelope", envelope.Request.ContentType);
         Assert.Equal("gzip", string.Join(",", envelope.Request.Message.Content!.Headers.ContentEncoding));
         Assert.Equal("cronitor-dotnet", envelope.Request.Header("User-Agent"));
@@ -29,7 +29,7 @@ public class CaptureTests
         Assert.Matches(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$", envelope.Header.GetProperty("sent_at").GetString());
         Assert.Equal("cronitor-dotnet", envelope.Header.GetProperty("sdk").GetProperty("name").GetString());
         Assert.Equal(CronitorClient.UserAgent, "cronitor-dotnet/" + envelope.Header.GetProperty("sdk").GetProperty("version").GetString());
-        Assert.Equal($"https://{CaptureHarness.IngestKey}@cronitor.link/1", envelope.Header.GetProperty("dsn").GetString());
+        Assert.Equal($"https://{CaptureHarness.IngestKey}@ingest.monitor.io/1", envelope.Header.GetProperty("dsn").GetString());
 
         Assert.Equal("event", envelope.ItemHeader.GetProperty("type").GetString());
         Assert.Equal("application/json", envelope.ItemHeader.GetProperty("content_type").GetString());
@@ -602,8 +602,8 @@ public class CaptureTests
     }
 
     [Theory]
-    [InlineData("https://eu.cronitor.link", "https://eu.cronitor.link/e", "https://KEY@eu.cronitor.link/1")]
-    [InlineData("eu.cronitor.link/", "https://eu.cronitor.link/e", "https://KEY@eu.cronitor.link/1")]
+    [InlineData("https://proxy.example", "https://proxy.example/e", "https://KEY@proxy.example/1")]
+    [InlineData("proxy.example/", "https://proxy.example/e", "https://KEY@proxy.example/1")]
     [InlineData("http://127.0.0.1:9000/ingest/", "http://127.0.0.1:9000/ingest/e", "http://KEY@127.0.0.1:9000/ingest/1")]
     [InlineData("https://user:secret@collector.example:8443/a/b?x=1#frag", "https://collector.example:8443/a/b/e", "https://KEY@collector.example:8443/a/b/1")]
     [InlineData("http://[::1]:9000", "http://[::1]:9000/e", "http://KEY@[::1]:9000/1")]
@@ -624,11 +624,11 @@ public class CaptureTests
         using var harness = new CaptureHarness(o => o.IngestKey = null);
 
         harness.Client.Options.IngestKey = "set-after-construction";
-        harness.Client.Options.IngestUrl = "https://eu.cronitor.link";
+        harness.Client.Options.IngestUrl = "https://proxy.example";
         harness.Client.CaptureMessage("hello");
 
         var envelope = Assert.Single(harness.Envelopes());
-        Assert.Equal("https://eu.cronitor.link/e", envelope.Request.Uri.AbsoluteUri);
+        Assert.Equal("https://proxy.example/e", envelope.Request.Uri.AbsoluteUri);
         Assert.Contains("sentry_key=set-after-construction,", envelope.Request.Header("X-Sentry-Auth"));
     }
 

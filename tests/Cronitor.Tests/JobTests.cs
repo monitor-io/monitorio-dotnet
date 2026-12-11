@@ -32,7 +32,7 @@ public class JobTests
         Assert.Equal(2, http.Requests.Count);
         var run = http.Requests[0];
         var complete = http.Requests[1];
-        Assert.Equal($"https://cronitor.link/p/{ApiKey}/{Key}", run.Path);
+        Assert.Equal($"https://ingest.monitor.io/p/{ApiKey}/{Key}", run.Path);
         Assert.Equal("run", run.QueryValue("state"));
         Assert.Null(run.QueryValue("metric"));
         Assert.Equal("complete", complete.QueryValue("state"));
@@ -146,7 +146,7 @@ public class JobTests
         Assert.Empty(client.PendingMonitorAttributes);
         var put = http.Requests[2];
         Assert.Equal(HttpMethod.Put, put.Method);
-        Assert.Equal("https://cronitor.io/api/monitors", put.Path);
+        Assert.Equal("https://monitor.io/api/monitors", put.Path);
         using var body = JsonDocument.Parse(put.Body!);
         var monitor = Assert.Single(body.RootElement.GetProperty("monitors").EnumerateArray());
         Assert.Equal(Key, monitor.GetProperty("key").GetString());
@@ -166,9 +166,9 @@ public class JobTests
     }
 
     [Fact]
-    public async Task Job_without_api_key_still_runs_the_function()
+    public async Task Job_without_a_key_still_runs_the_function()
     {
-        var (client, http) = Build(o => o.ApiKey = null);
+        var (client, http) = Build(o => o.ApiKey = o.IngestKey = null);
 
         var result = await client.JobAsync(Key, () => Task.FromResult("ran"));
 

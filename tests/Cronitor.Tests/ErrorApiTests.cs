@@ -31,7 +31,7 @@ public class ErrorApiTests
 
         var request = Assert.Single(http.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
-        Assert.Equal("https://cronitor.io/api/error-apps", request.Path);
+        Assert.Equal("https://monitor.io/api/error-apps", request.Path);
         Assert.Equal("Basic " + Convert.ToBase64String(Encoding.ASCII.GetBytes(ApiKey + ":")), request.Header("Authorization"));
         Assert.Equal("2025-01-01", request.Header("Cronitor-Version"));
         Assert.StartsWith("application/json", request.ContentType);
@@ -54,7 +54,7 @@ public class ErrorApiTests
         Assert.Equal(new[] { AppKey, "app_1111111111111111" }, apps.Select(a => a.Key));
         Assert.Equal("app_1111111111111111", apps[1].Data!.Value.GetProperty("key").GetString());
         var request = Assert.Single(http.Requests);
-        Assert.Equal("https://cronitor.io/api/error-apps", request.Path);
+        Assert.Equal("https://monitor.io/api/error-apps", request.Path);
         Assert.Equal("3", request.QueryValue("page"));
         Assert.Equal("2", request.QueryValue("pageSize"));
     }
@@ -95,10 +95,10 @@ public class ErrorApiTests
         Assert.Equal(
             new[]
             {
-                $"GET https://cronitor.io/api/error-apps/{AppKey}",
-                $"PATCH https://cronitor.io/api/error-apps/{AppKey}",
-                $"POST https://cronitor.io/api/error-apps/{AppKey}/rotate-key",
-                $"DELETE https://cronitor.io/api/error-apps/{AppKey}",
+                $"GET https://monitor.io/api/error-apps/{AppKey}",
+                $"PATCH https://monitor.io/api/error-apps/{AppKey}",
+                $"POST https://monitor.io/api/error-apps/{AppKey}/rotate-key",
+                $"DELETE https://monitor.io/api/error-apps/{AppKey}",
             },
             http.Requests.Select(r => $"{r.Method} {r.Path}"));
         Assert.Equal("{\"name\":\"New\"}", http.Requests[1].Body);
@@ -124,7 +124,7 @@ public class ErrorApiTests
 
         Assert.Equal(GroupKey, Assert.Single(groups).Key);
         var request = Assert.Single(http.Requests);
-        Assert.Equal("https://cronitor.io/api/errors", request.Path);
+        Assert.Equal("https://monitor.io/api/errors", request.Path);
         Assert.Equal(
             new[] { "app", "env", "status", "level", "start", "end", "q", "orderBy", "page", "pageSize" },
             request.Query.Select(kv => kv.Key));
@@ -154,10 +154,10 @@ public class ErrorApiTests
         Assert.Equal(
             new[]
             {
-                $"GET https://cronitor.io/api/errors/{GroupKey}",
-                $"PATCH https://cronitor.io/api/errors/{GroupKey}",
-                $"GET https://cronitor.io/api/errors/{GroupKey}/events",
-                $"GET https://cronitor.io/api/errors/{GroupKey}/events/{eventId}",
+                $"GET https://monitor.io/api/errors/{GroupKey}",
+                $"PATCH https://monitor.io/api/errors/{GroupKey}",
+                $"GET https://monitor.io/api/errors/{GroupKey}/events",
+                $"GET https://monitor.io/api/errors/{GroupKey}/events/{eventId}",
             },
             http.Requests.Select(r => $"{r.Method} {r.Path}"));
         Assert.Equal("{\"status\":\"resolved\",\"env\":\"production\"}", http.Requests[1].Body);

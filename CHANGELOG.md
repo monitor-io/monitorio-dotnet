@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- An `IngestKey` alone sends job pings as well as error events: `PingAsync`, `JobAsync` and `Job`
+  put it in the ping URL when no `ApiKey` is set. With both set, pings use the `ApiKey`, and a
+  monitor's own `apiKey` still wins. Monitor sync and the REST API still need an `ApiKey`.
+- Host fallback for pings and error events. When a Cronitor ingest host gives no HTTP response
+  (DNS, connection or TLS failure, or a timeout), the request goes at once to the next host of
+  the same region: `https://ingest.monitor.io`, `https://cronitor.link`, then
+  `https://monitor.io`, and in the EU `https://eu.ingest.monitor.io`, then
+  `https://eu.cronitor.link`. Pings and error events use the same hosts. A fallback host that
+  answered is tried first for the next 5 minutes. Any other `IngestUrl`, `https://monitor.io`
+  included, is used alone.
+
+### Changed
+
+- `CronitorOptions.DefaultIngestUrl`, the default of `IngestUrl` (`CRONITOR_INGEST_URL`), is
+  `https://ingest.monitor.io`. EU accounts set `https://eu.ingest.monitor.io`;
+  `https://eu.cronitor.link` still works and is treated the same. An `IngestUrl` of
+  `https://cronitor.link` also starts at `https://ingest.monitor.io`.
+- `CronitorOptions.DefaultMonitorApiBaseUrl`, the default of `MonitorApiBaseUrl`, is
+  `https://monitor.io/api/monitors`: every REST API call (monitors, YAML config, Error Apps
+  and error groups) goes to `https://monitor.io/api` in place of `https://cronitor.io/api`,
+  with the same paths and authentication. A `MonitorApiBaseUrl` you set is used as before.
+- A ping or an error event that gets no HTTP response from one of Cronitor's ingest hosts is
+  not sent to that host again: each host of the region is tried once, so a request waits at most
+  `IngestTimeout` for each of them. An `IngestUrl` that is used alone keeps its retries: 3 for a
+  ping, 1 for an error event. Retries of 5xx responses are unchanged.
+- A ping without an `ApiKey` and without an `IngestKey` logs "No API key or ingest key
+  detected".
+- The key that pings are sent with, the `IngestKey` when there is no `ApiKey`, is the one
+  removed from the text of error events.
+
 ## 2.1.0
 
 ### Added
