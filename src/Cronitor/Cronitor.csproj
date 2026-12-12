@@ -9,7 +9,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 
     <PackageId>Cronitor.Sdk</PackageId>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <Authors>Cronitor</Authors>
     <Company>Cronitor</Company>
     <Description>Official Cronitor .NET library: job monitoring, telemetry pings, error tracking and Monitor API access.</Description>

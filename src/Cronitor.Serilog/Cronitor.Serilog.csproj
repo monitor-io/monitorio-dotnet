@@ -11,7 +11,7 @@
     <AssemblyName>Cronitor.Sdk.Serilog</AssemblyName>
     <RootNamespace>Cronitor.Serilog</RootNamespace>
     <PackageId>Cronitor.Sdk.Serilog</PackageId>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <Authors>Cronitor</Authors>
     <Company>Cronitor</Company>
     <Description>Official Cronitor Serilog sink: captures Serilog errors as Cronitor events and records log entries as scope breadcrumbs.</Description>
