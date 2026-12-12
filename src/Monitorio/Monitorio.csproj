@@ -17,7 +17,7 @@
     <Description>Official Monitor.io .NET library: job monitoring, telemetry pings, error tracking and Monitor API access.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://monitor.io</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/cronitorio/cronitor-dotnet</RepositoryUrl>
+    <RepositoryUrl>https://github.com/monitor-io/monitorio-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>monitorio;cronitor;monitoring;cron;heartbeat;telemetry</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>

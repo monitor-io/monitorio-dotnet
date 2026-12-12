@@ -17,7 +17,7 @@
     <Description>Official Monitor.io ASP.NET Core integration: unhandled request exception capture, request context, user, routing transaction and breadcrumbs.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://monitor.io</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/cronitorio/cronitor-dotnet</RepositoryUrl>
+    <RepositoryUrl>https://github.com/monitor-io/monitorio-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>monitorio;cronitor;monitoring;aspnetcore;errors;telemetry</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>

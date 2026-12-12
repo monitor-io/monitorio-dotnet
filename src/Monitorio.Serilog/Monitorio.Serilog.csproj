@@ -17,7 +17,7 @@
     <Description>Official Monitor.io Serilog sink: captures Serilog errors as Monitor.io events and records log entries as scope breadcrumbs.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://monitor.io</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/cronitorio/cronitor-dotnet</RepositoryUrl>
+    <RepositoryUrl>https://github.com/monitor-io/monitorio-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>monitorio;cronitor;monitoring;serilog;logging;errors;telemetry</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
