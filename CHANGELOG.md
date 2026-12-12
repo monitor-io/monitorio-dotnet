@@ -2,6 +2,39 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.0.0
+
+Initial release of the Monitor.io .NET SDK (`Monitorio.Sdk`, `Monitorio.Sdk.AspNetCore`, and
+`Monitorio.Sdk.Serilog`), the successor to `Cronitor.Sdk` 2.2.0.
+
+### Changed
+
+- Renamed NuGet packages and assemblies to `Monitorio.Sdk`, `Monitorio.Sdk.AspNetCore`, and
+  `Monitorio.Sdk.Serilog`, and C# namespaces to `Monitorio`, `Monitorio.AspNetCore`, and
+  `Monitorio.Serilog`.
+- Renamed public SDK types and extension methods to Monitor.io naming (`MonitorioClient`,
+  `MonitorioOptions`, `MonitorioEvent`, `MonitorioScope`, `MonitorioBreadcrumb`, `MonitorioUser`,
+  `MonitorioRequest`, `MonitorioLogEntry`, `MonitorioException`, `MonitorioApiException`,
+  `MonitorioLoggerProvider`, `MonitorioLoggingOptions`, `MonitorioAspNetCoreOptions`,
+  `MonitorioSink`, `UseMonitorio`, `AddMonitorio`, `AddMonitorioAspNetCore`, and
+  `WriteTo.Monitorio`).
+- Updated SDK identifier and `User-Agent` to `monitorio-dotnet`.
+- Updated default YAML config path to `./monitorio.yaml` with `./cronitor.yaml` fallback when
+  reading an implicit config file.
+- Updated configuration section name to `"Monitorio"` (with `"Cronitor"` fallback) and logging
+  provider alias to `[ProviderAlias("Monitorio")]`.
+
+### Added
+
+- Support for `MONITORIO_*` environment variables (`MONITORIO_API_KEY`, `MONITORIO_API_VERSION`,
+  `MONITORIO_ENVIRONMENT`, `MONITORIO_TIMEOUT`, `MONITORIO_CONFIG`, `MONITORIO_INGEST_KEY`,
+  `MONITORIO_INGEST_URL`, `MONITORIO_INGEST_TIMEOUT`, `MONITORIO_RELEASE`) with automatic
+  fallback to `CRONITOR_*`.
+
+---
+
+*Previous releases below were published under `Cronitor.Sdk`.*
+
 ## 2.2.0
 
 ### Added
