@@ -2,10 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
-## 1.0.0
+## 2.2.0 (Monitorio.Sdk)
 
 Initial release of the Monitor.io .NET SDK (`Monitorio.Sdk`, `Monitorio.Sdk.AspNetCore`, and
-`Monitorio.Sdk.Serilog`), the successor to `Cronitor.Sdk` 2.2.0.
+`Monitorio.Sdk.Serilog`) at version 2.2.0, matching and succeeding `Cronitor.Sdk` 2.2.0.
 
 ### Changed
 
