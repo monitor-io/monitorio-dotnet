@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <!-- For the test with the real app.UseSerilogRequestLogging(). The sink itself needs only Serilog. -->
+    <PackageReference Include="Serilog.AspNetCore" Version="8.0.3" />
+  </ItemGroup>
+
+  <!--
+    CI also runs these tests against the netstandard2.0 build of the sink
+    (-p:MonitorioLibraryTfm=netstandard2.0), see tests/Monitorio.Tests/Monitorio.Tests.csproj.
+    Monitorio.Sdk.AspNetCore is net8.0 only and brings the net8.0 build of Monitorio.Sdk with it,
+    so in that run the netstandard2.0 sink works on the net8.0 Monitorio.Sdk.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Monitorio.AspNetCore/Monitorio.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/Monitorio.Serilog/Monitorio.Serilog.csproj" Condition="'$(MonitorioLibraryTfm)' == ''" />
+    <ProjectReference Include="../../src/Monitorio.Serilog/Monitorio.Serilog.csproj" Condition="'$(MonitorioLibraryTfm)' != ''" SetTargetFramework="TargetFramework=$(MonitorioLibraryTfm)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Monitorio.Tests/CaptureHarness.cs" Link="CaptureHarness.cs" />
+    <Compile Include="../Monitorio.Tests/FakeHttpMessageHandler.cs" Link="FakeHttpMessageHandler.cs" />
+    <Compile Include="../Monitorio.Tests/TestLogger.cs" Link="TestLogger.cs" />
+  </ItemGroup>
+
+</Project>

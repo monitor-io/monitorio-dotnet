@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <AssemblyName>Monitorio.Sdk.AspNetCore</AssemblyName>
+    <RootNamespace>Monitorio.AspNetCore</RootNamespace>
+    <PackageId>Monitorio.Sdk.AspNetCore</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Monitor.io</Authors>
+    <Company>Monitor.io</Company>
+    <Description>Official Monitor.io ASP.NET Core integration: unhandled request exception capture, request context, user, routing transaction and breadcrumbs.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://monitor.io</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/cronitorio/cronitor-dotnet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>monitorio;cronitor;monitoring;aspnetcore;errors;telemetry</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Monitorio/Monitorio.csproj" />
+  </ItemGroup>
+
+  <Target Name="VerifyCorePackageVersion" BeforeTargets="GenerateNuspec;Pack">
+    <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)/../Monitorio/Monitorio.csproj" Query="/Project/PropertyGroup/Version/text()">
+      <Output TaskParameter="Result" PropertyName="_CorePackageVersion" />
+    </XmlPeek>
+    <Error Condition="'$(_CorePackageVersion)' == ''"
+           Text="Cannot pack $(PackageId) $(Version): could not read Version from src/Monitorio/Monitorio.csproj." />
+    <PropertyGroup>
+      <_CorePackageVersionBase>$(_CorePackageVersion.Split('-')[0].Split('+')[0])</_CorePackageVersionBase>
+      <_ThisPackageVersionBase>$(Version.Split('-')[0].Split('+')[0])</_ThisPackageVersionBase>
+      <_CoreVersionComparison>$([System.Version]::Parse('$(_CorePackageVersionBase)').CompareTo($([System.Version]::Parse('$(_ThisPackageVersionBase)'))))</_CoreVersionComparison>
+    </PropertyGroup>
+    <Error Condition="'$(_CoreVersionComparison)' &lt; '0'"
+           Text="Cannot pack $(PackageId) $(Version) against Monitorio.Sdk $(_CorePackageVersion) (from src/Monitorio/Monitorio.csproj). Update Monitorio.Sdk's Version to at least $(Version) before packing." />
+  </Target>
+
+</Project>
