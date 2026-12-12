@@ -187,12 +187,12 @@ public class LoggingTests
             b.AddMonitorio(client);
         });
 
-        var cronitorLogger = factory.CreateLogger("Monitorio.MonitorioClient");
-        Assert.False(cronitorLogger.IsEnabled(LogLevel.Error));
-        cronitorLogger.LogError(new Exception("sdk failure"), "SDK internal error");
-        cronitorLogger.LogInformation("SDK internal info");
+        var monitorioLogger = factory.CreateLogger("Monitorio.MonitorioClient");
+        Assert.False(monitorioLogger.IsEnabled(LogLevel.Error));
+        monitorioLogger.LogError(new Exception("sdk failure"), "SDK internal error");
+        monitorioLogger.LogInformation("SDK internal info");
 
-        // SDK logging through an app-provided logger with a non-Cronitor category from the same factory.
+        // SDK logging through an app-provided logger with a non-Monitorio category from the same factory.
         using (var sameFactoryClient = new MonitorioClient(
             new MonitorioOptions
             {
@@ -202,7 +202,7 @@ public class LoggingTests
                 RetryBackoff = TimeSpan.Zero,
             },
             http,
-            factory.CreateLogger("MyApp.NonCronitorCategory")))
+            factory.CreateLogger("MyApp.NonMonitorioCategory")))
         {
             Assert.False(await sameFactoryClient.Monitor("hb").PingAsync());
         }
@@ -522,7 +522,7 @@ public class LoggingTests
     }
 
     [Fact]
-    public async Task AnHttpClientThatLogsItsFailuresDoesNotFeedFailedSendsBackIntoCronitor()
+    public async Task AnHttpClientThatLogsItsFailuresDoesNotFeedFailedSendsBackIntoMonitorio()
     {
         // A port nothing listens on: every send is refused at once.
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -555,7 +555,7 @@ public class LoggingTests
         Assert.Equal(handler.Posts, handler.Logged);
         client.ConfigureScope(scope => Assert.Empty(scope.Breadcrumbs));
 
-        // The same handler logging outside a Cronitor send is still captured.
+        // The same handler logging outside a Monitor.io send is still captured.
         handler.Log("payment gateway unreachable");
         Assert.True(await client.FlushAsync(TimeSpan.FromSeconds(10)));
         Assert.InRange(handler.Posts, 2, 4);
@@ -994,7 +994,7 @@ public class HostingTests
     }
 
     [Fact]
-    public void HostLogFiltersApplyToCronitorAndTheCronitorConfigSectionOverridesThem()
+    public void HostLogFiltersApplyToMonitorioAndTheMonitorioConfigSectionOverridesThem()
     {
         static JsonElement ErrorAfterInformation(CaptureHarness harness, Dictionary<string, string?> logging)
         {
@@ -1009,7 +1009,7 @@ public class HostingTests
             return harness.Event();
         }
 
-        // The host's filter holds Information back, for Cronitor as for every other provider.
+        // The host's filter holds Information back, for Monitor.io as for every other provider.
         using (var harness = new CaptureHarness())
         {
             var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
@@ -1019,7 +1019,7 @@ public class HostingTests
             Assert.False(ev.TryGetProperty("breadcrumbs", out _));
         }
 
-        // The Cronitor section gives Cronitor more than the host default...
+        // The Monitorio section gives Monitor.io more than the host default...
         using (var harness = new CaptureHarness())
         {
             var ev = ErrorAfterInformation(harness, new Dictionary<string, string?>
@@ -1120,7 +1120,7 @@ public class HostingTests
         var created = 0;
         var services = new ServiceCollection();
 
-        // The client asks for a logger, the logger factory asks for the Cronitor provider, and
+        // The client asks for a logger, the logger factory asks for the Monitor.io provider, and
         // the provider needs the client. IHttpClientFactory.CreateClient has the same shape.
         services.AddSingleton(sp =>
         {

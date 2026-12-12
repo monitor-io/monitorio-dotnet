@@ -58,7 +58,7 @@ public class ConfigTests
     {
         var (client, _, _) = Build();
 
-        Assert.Throws<ConfigValidationException>(() => client.ReadConfig("/nonexistent/cronitor.yaml"));
+        Assert.Throws<ConfigValidationException>(() => client.ReadConfig("/nonexistent/monitorio.yaml"));
     }
 
     [Fact]
@@ -75,7 +75,7 @@ public class ConfigTests
         Assert.Equal("https://monitor.io/api/monitors.yaml", req.Path);
         Assert.Contains("rollback: true", req.Body);
         Assert.Contains("replenishment-report:", req.Body);
-        Assert.Contains("cronitor-homepage:", req.Body);
+        Assert.Contains("monitorio-homepage:", req.Body);
         Assert.Contains("production-deploy:", req.Body);
         var entry = Assert.Single(log.Entries);
         Assert.Equal(LogLevel.Information, entry.Level);
@@ -135,7 +135,7 @@ public class ConfigTests
     [Fact]
     public async Task GenerateConfig_writes_as_yaml_to_the_config_path()
     {
-        var target = Path.Combine(Path.GetTempPath(), $"cronitor-{Guid.NewGuid():N}.yaml");
+        var target = Path.Combine(Path.GetTempPath(), $"monitorio-{Guid.NewGuid():N}.yaml");
         var (client, http, _) = Build(o => o.ConfigPath = target);
         http.Respond(HttpStatusCode.OK, "jobs:\n  a:\n    schedule: '* * * * *'\n", "application/yaml");
 

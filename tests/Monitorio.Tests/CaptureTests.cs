@@ -586,9 +586,9 @@ public class CaptureTests
     }
 
     [Theory]
-    [InlineData("https://0123456789abcdef@cronitor.link/1")]
-    [InlineData("0123456789abcdef@cronitor.link")]
-    [InlineData("cronitor.link/0123456789abcdef")]
+    [InlineData("https://0123456789abcdef@ingest.monitor.io/1")]
+    [InlineData("0123456789abcdef@ingest.monitor.io")]
+    [InlineData("ingest.monitor.io/0123456789abcdef")]
     public void A_url_or_dsn_as_ingest_key_sends_nothing_and_is_reported_once_without_the_value(string key)
     {
         using var harness = new CaptureHarness(o => o.IngestKey = key);

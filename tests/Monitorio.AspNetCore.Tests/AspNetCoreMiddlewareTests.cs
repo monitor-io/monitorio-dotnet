@@ -201,7 +201,7 @@ public class AspNetCoreMiddlewareTests
             });
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "/reports/7/notice?page=2&token=t1");
-        request.Headers.TryAddWithoutValidation("User-Agent", "CronitorTest/1.0");
+        request.Headers.TryAddWithoutValidation("User-Agent", "MonitorioTest/1.0");
         request.Headers.TryAddWithoutValidation("Cookie", "session_id=cookie-secret");
         request.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.5");
         using var response = await app.Http.SendAsync(request);
@@ -224,7 +224,7 @@ public class AspNetCoreMiddlewareTests
         Assert.Equal($"{app.BaseAddress.ToString().TrimEnd('/')}/reports/7/notice", req.GetProperty("url").GetString());
         Assert.Equal("GET", req.GetProperty("method").GetString());
         Assert.Equal("page=[Filtered]&token=[Filtered]", req.GetProperty("query_string").GetString());
-        Assert.Equal("CronitorTest/1.0", req.GetProperty("headers").GetProperty("User-Agent").GetString());
+        Assert.Equal("MonitorioTest/1.0", req.GetProperty("headers").GetProperty("User-Agent").GetString());
         Assert.False(string.IsNullOrEmpty(envelopes[0].Tag("RequestId")));
 
         Assert.Equal("r-7", envelopes[0].Tag("report"));
@@ -363,7 +363,7 @@ public class AspNetCoreMiddlewareTests
             var req = new HttpRequestMessage(
                 HttpMethod.Get,
                 "/inspect?page=1&author=ada&password=p1&passwd=p2&secret=s1&token=t1&api_key=k1&apikey=k2&access_token=a1&auth=a2&authorization=a3&key=k3&sig=sg1&signature=sg2&session=ss1&sid=sd1&card=c1&cvv=999&ssn=123");
-            req.Headers.TryAddWithoutValidation("User-Agent", "CronitorTest/1.0");
+            req.Headers.TryAddWithoutValidation("User-Agent", "MonitorioTest/1.0");
             req.Headers.TryAddWithoutValidation("Accept-Language", "en-US");
             req.Headers.TryAddWithoutValidation("If-None-Match", "\"etag-1\"");
             req.Headers.TryAddWithoutValidation("X-Request-ID", "req-123");
@@ -415,7 +415,7 @@ public class AspNetCoreMiddlewareTests
             }
 
             var headers = r.GetProperty("headers");
-            Assert.Equal("CronitorTest/1.0", headers.GetProperty("User-Agent").GetString());
+            Assert.Equal("MonitorioTest/1.0", headers.GetProperty("User-Agent").GetString());
             Assert.Equal("en-US", headers.GetProperty("Accept-Language").GetString());
             Assert.Equal("\"etag-1\"", headers.GetProperty("If-None-Match").GetString());
             Assert.Equal("req-123", headers.GetProperty("X-Request-ID").GetString());
@@ -740,7 +740,7 @@ public class AspNetCoreMiddlewareTests
 
         // Explicit app.UseMonitorio() also works without AddMonitorioAspNetCore().
         await using var explicitApp = await KestrelTestApp.StartAsync(
-            addCronitorAspNetCore: false,
+            addMonitorioAspNetCore: false,
             configureApp: web =>
             {
                 web.UseMonitorio();
@@ -1283,7 +1283,7 @@ public class AspNetCoreMiddlewareTests
         }
 
         await using (var reexecApp = await KestrelTestApp.StartAsync(
-            addCronitorAspNetCore: false,
+            addMonitorioAspNetCore: false,
             configureBuilder: b => b.Logging.AddFilter<MonitorioLoggerProvider>(
                 "Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware",
                 LogLevel.None),
@@ -1319,7 +1319,7 @@ public class AspNetCoreMiddlewareTests
     {
         await using var app = await KestrelTestApp.StartAsync(
             environmentName: "Development",
-            addCronitorAspNetCore: false,
+            addMonitorioAspNetCore: false,
             configureBuilder: b =>
             {
                 b.Services.AddSingleton<IDeveloperPageExceptionFilter, ShortCircuitDeveloperPageFilter>();

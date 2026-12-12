@@ -132,16 +132,16 @@ public class EventScrubbingTests
     public void The_API_key_is_removed_from_event_text_and_breadcrumb_data()
     {
         using var harness = new CaptureHarness();
-        var pingUrl = $"https://cronitor.link/p/{CaptureHarness.ApiKey}/nightly-import?state=run";
+        var pingUrl = $"https://ingest.monitor.io/p/{CaptureHarness.ApiKey}/nightly-import?state=run";
         harness.Client.AddBreadcrumb(
             "Sending HTTP request GET " + pingUrl,
-            category: "System.Net.Http.HttpClient.cronitor.ClientHandler",
+            category: "System.Net.Http.HttpClient.monitorio.ClientHandler",
             data: new Dictionary<string, string> { ["Uri"] = pingUrl, ["HttpMethod"] = "GET" });
 
         harness.Client.CaptureException(new HttpRequestException("GET " + pingUrl + " failed"));
 
         var ev = harness.Event();
-        const string Masked = "https://cronitor.link/p/[Filtered]/nightly-import?state=run";
+        const string Masked = "https://ingest.monitor.io/p/[Filtered]/nightly-import?state=run";
         Assert.Equal("GET " + Masked + " failed", ev.GetProperty("exception").GetProperty("values")[0].GetProperty("value").GetString());
         var crumb = ev.GetProperty("breadcrumbs").GetProperty("values")[0];
         Assert.Equal("Sending HTTP request GET " + Masked, crumb.GetProperty("message").GetString());

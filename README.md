@@ -100,7 +100,7 @@ await monitor.PingAsync(new PingOptions
     Message = "", // message that will be displayed in alerts as well as monitor activity panel on your dashboard.
     Metrics = new Dictionary<string, double>
     {
-        ["duration"] = 100, // how long the job ran (complete|fail only). cronitor will calculate this when not provided
+        ["duration"] = 100, // how long the job ran (complete|fail only). Monitor.io will calculate this when not provided
         ["count"] = 4500, // if your job is processing a number of items you can report a count
         ["error_count"] = 10, // the number of errors that occurred while this job was running
         ["queue_depth"] = 12,
@@ -524,9 +524,9 @@ jobs:
             - metric.duration < 30 seconds
 
 checks:
-    cronitor-homepage:
+    monitorio-homepage:
         request:
-            url: https://cronitor.io
+            url: https://monitor.io
             regions:
                 - us-east-1
                 - eu-central-1
@@ -535,9 +535,9 @@ checks:
             - response.code = 200
             - response.time < 2s
 
-    cronitor-ping-api:
+    monitorio-ping-api:
         request:
-            url: https://cronitor.link/ping
+            url: https://ingest.monitor.io/ping
         assertions:
             - response.body contains ok
             - response.time < .25s
@@ -584,9 +584,9 @@ var monitors = await monitorio.PutAsync(new object[]
     new Dictionary<string, object?>
     {
         ["type"] = "check",
-        ["key"] = "Cronitor Homepage",
+        ["key"] = "Monitor.io Homepage",
         ["schedule"] = "every 45 seconds",
-        ["request"] = new Dictionary<string, object?> { ["url"] = "https://cronitor.io" },
+        ["request"] = new Dictionary<string, object?> { ["url"] = "https://monitor.io" },
         ["assertions"] = new[] { "response.code = 200", "response.time < 600ms" },
     },
     new Dictionary<string, object?>
@@ -773,7 +773,7 @@ Pull requests and features are happily considered! By participating in this proj
 
 Fork, then clone the repo:
 
-    git clone git@github.com:your-username/cronitor-dotnet.git
+    git clone git@github.com:your-username/monitorio-dotnet.git
 
 Set up your machine (requires the .NET 8 SDK):
 

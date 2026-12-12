@@ -464,7 +464,7 @@ public class ErrorCaptureCoreTests
         Exception ioException;
         try
         {
-            using var _ = File.OpenRead(Path.Combine(Path.GetTempPath(), $"cronitor-missing-{Guid.NewGuid():N}"));
+            using var _ = File.OpenRead(Path.Combine(Path.GetTempPath(), $"monitorio-missing-{Guid.NewGuid():N}"));
             throw new InvalidOperationException("unreachable");
         }
         catch (Exception ex)

@@ -11,7 +11,7 @@ namespace Monitorio.AspNetCore.Tests;
 /// request under the category <c>Serilog.AspNetCore.RequestLoggingMiddleware</c>: at Error with the
 /// exception when the request failed, and at Error without one for a 5xx response. It then lets the
 /// exception continue. These tests write the same entries through <c>ILogger</c>, which is how they
-/// reach Cronitor when Serilog forwards to the logging providers.
+/// reach Monitor.io when Serilog forwards to the logging providers.
 /// </summary>
 public class RequestLoggingCategoryTests
 {

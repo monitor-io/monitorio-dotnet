@@ -34,7 +34,7 @@ internal sealed class KestrelTestApp : IAsyncDisposable
         Action<MonitorioAspNetCoreOptions>? configureAspNetCore = null,
         Action<WebApplicationBuilder>? configureBuilder = null,
         Action<WebApplication>? configureApp = null,
-        bool addCronitorAspNetCore = true,
+        bool addMonitorioAspNetCore = true,
         string environmentName = "Production")
     {
         var harness = new CaptureHarness(configureCore);
@@ -46,7 +46,7 @@ internal sealed class KestrelTestApp : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.Services.AddMonitorio(harness.Client);
         builder.Logging.AddMonitorio();
-        if (addCronitorAspNetCore)
+        if (addMonitorioAspNetCore)
         {
             builder.Services.AddMonitorioAspNetCore(configureAspNetCore);
         }

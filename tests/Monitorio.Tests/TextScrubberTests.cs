@@ -93,8 +93,8 @@ public class TextScrubberTests
     public void Redact_replaces_a_known_secret_and_its_URL_encoded_form()
     {
         Assert.Equal(
-            "GET https://cronitor.link/p/[Filtered]/nightly?state=run",
-            TextScrubber.Redact("GET https://cronitor.link/p/0123456789abcdef/nightly?state=run", "0123456789abcdef"));
+            "GET https://ingest.monitor.io/p/[Filtered]/nightly?state=run",
+            TextScrubber.Redact("GET https://ingest.monitor.io/p/0123456789abcdef/nightly?state=run", "0123456789abcdef"));
         Assert.Equal("/p/[Filtered]/job", TextScrubber.Redact("/p/key%2Fwith%20space/job", "key/with space"));
         Assert.Equal("a short key stays", TextScrubber.Redact("a short key stays", "short"));
         Assert.Equal("nothing to do", TextScrubber.Redact("nothing to do", null));

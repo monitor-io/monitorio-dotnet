@@ -119,14 +119,14 @@ public class MonitorioOptionsTests
             ApiVersion = "v1",
             Environment = "prod",
             Timeout = TimeSpan.FromSeconds(3),
-            ConfigPath = "./cronitor.yaml",
+            ConfigPath = "./monitorio.yaml",
         };
 
         Assert.Equal("code-key", options.ApiKey);
         Assert.Equal("v1", options.ApiVersion);
         Assert.Equal("prod", options.Environment);
         Assert.Equal(TimeSpan.FromSeconds(3), options.Timeout);
-        Assert.Equal("./cronitor.yaml", options.ConfigPath);
+        Assert.Equal("./monitorio.yaml", options.ConfigPath);
     }
 
     [Fact]

@@ -103,7 +103,7 @@ public class IntegrationTests
     [IntegrationFact]
     public async Task Ping_endpoints_accept_every_state()
     {
-        // a reserved monitor key for running integration tests against cronitor.link
+        // a reserved monitor key for running integration tests against ingest.monitor.io
         var monitor = Client().Monitor("d3x0c1");
 
         Assert.True(await monitor.PingAsync());
