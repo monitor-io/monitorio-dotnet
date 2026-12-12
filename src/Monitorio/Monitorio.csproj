@@ -11,7 +11,7 @@
     <AssemblyName>Monitorio.Sdk</AssemblyName>
     <RootNamespace>Monitorio</RootNamespace>
     <PackageId>Monitorio.Sdk</PackageId>
-    <Version>2.2.0</Version>
+    <Version>2.2.1</Version>
     <Authors>Monitor.io</Authors>
     <Company>Monitor.io</Company>
     <Description>Official Monitor.io .NET library: job monitoring, telemetry pings, error tracking and Monitor API access.</Description>

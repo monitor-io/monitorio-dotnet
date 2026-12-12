@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 2.2.1
+
+- Update repository URLs to `monitor-io/monitorio-dotnet` and clean up docs/fixtures.
+
 ## 2.2.0 (Monitorio.Sdk)
 
 Initial release of the Monitor.io .NET SDK (`Monitorio.Sdk`, `Monitorio.Sdk.AspNetCore`, and

@@ -1,6 +1,8 @@
 # Monitor.io .NET Library
 ![Test](https://github.com/monitor-io/monitorio-dotnet/workflows/Test/badge.svg)
 
+> Moved from `cronitorio/cronitor-dotnet` ([`Cronitor.Sdk`](https://www.nuget.org/packages/Cronitor.Sdk) on NuGet).
+
 [Monitor.io](https://monitor.io/) provides end-to-end monitoring for background jobs, websites, APIs, and anything else that can send or receive an HTTP request. This library provides convenient access to the Monitor.io API from applications written in C# and other .NET languages. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
 
 In this guide:
