@@ -11,7 +11,7 @@
     <AssemblyName>Monitorio.Sdk.Serilog</AssemblyName>
     <RootNamespace>Monitorio.Serilog</RootNamespace>
     <PackageId>Monitorio.Sdk.Serilog</PackageId>
-    <Version>2.2.1</Version>
+    <Version>2.3.0</Version>
     <Authors>Monitor.io</Authors>
     <Company>Monitor.io</Company>
     <Description>Official Monitor.io Serilog sink: captures Serilog errors as Monitor.io events and records log entries as scope breadcrumbs.</Description>
