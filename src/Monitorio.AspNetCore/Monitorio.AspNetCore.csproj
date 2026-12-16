@@ -11,7 +11,7 @@
     <AssemblyName>Monitorio.Sdk.AspNetCore</AssemblyName>
     <RootNamespace>Monitorio.AspNetCore</RootNamespace>
     <PackageId>Monitorio.Sdk.AspNetCore</PackageId>
-    <Version>2.2.1</Version>
+    <Version>2.3.0</Version>
     <Authors>Monitor.io</Authors>
     <Company>Monitor.io</Company>
     <Description>Official Monitor.io ASP.NET Core integration: unhandled request exception capture, request context, user, routing transaction and breadcrumbs.</Description>
