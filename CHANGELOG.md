@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- Send `User-Agent: monitorio-dotnet/<version> (dotnet/<runtime-version>; <os>/<arch>)` with every request, including error envelopes.
+
 ## 2.2.1
 
 - Update repository URLs to `monitor-io/monitorio-dotnet` and clean up docs/fixtures.

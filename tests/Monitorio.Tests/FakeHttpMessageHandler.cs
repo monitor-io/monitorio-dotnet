@@ -62,7 +62,9 @@ public sealed record RecordedRequest(HttpRequestMessage Message, string? Body)
     public string Path => Uri.GetLeftPart(UriPartial.Path);
 
     public string? Header(string name) =>
-        Message.Headers.TryGetValues(name, out var values) ? string.Join(",", values) : null;
+        Message.Headers.TryGetValues(name, out var values)
+            ? string.Join(name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase) ? " " : ",", values)
+            : null;
 
     public string? ContentType => Message.Content?.Headers.ContentType?.ToString();
 

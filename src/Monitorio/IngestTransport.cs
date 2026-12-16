@@ -414,7 +414,7 @@ internal sealed class IngestTransport : IDisposable
             request.Content = new ByteArrayContent(body);
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-sentry-envelope");
             request.Content.Headers.ContentEncoding.Add("gzip");
-            request.Headers.TryAddWithoutValidation("User-Agent", EventBuilder.SdkName);
+            request.Headers.TryAddWithoutValidation("User-Agent", MonitorioClient.UserAgent);
             request.Headers.TryAddWithoutValidation(
                 "X-Sentry-Auth",
                 $"Sentry sentry_key={credentials.IngestKey}, sentry_version=7, sentry_client={EventBuilder.SdkName}/{EventBuilder.SdkVersion}");
