@@ -21,8 +21,26 @@ namespace Monitorio;
 /// </summary>
 public sealed partial class MonitorioClient : IDisposable
 {
-    /// <summary>User-Agent header sent with every request, including the package version.</summary>
-    public static readonly string UserAgent = "monitorio-dotnet/" + PackageVersion();
+    internal static readonly string SdkToken = "monitorio-dotnet/" + PackageVersion();
+
+    /// <summary>
+    /// User-Agent header sent with every request:
+    /// <c>monitorio-dotnet/&lt;version&gt; (dotnet/&lt;runtime-version&gt;; &lt;os&gt;/&lt;arch&gt;)</c>.
+    /// </summary>
+    public static readonly string UserAgent = SdkToken + " (" + RuntimeDescription() + ")";
+
+    private static string RuntimeDescription()
+    {
+        var parts = new List<string> { "dotnet/" + Environment.Version.ToString(3) };
+        var os = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux) ? "linux"
+            : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX) ? "darwin"
+            : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? "windows"
+            : null;
+        var arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+        if (arch == "x64") arch = "x86_64";
+        if (os != null) parts.Add(os + "/" + arch);
+        return string.Join("; ", parts);
+    }
 
     private static string PackageVersion()
     {

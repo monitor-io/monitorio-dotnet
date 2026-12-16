@@ -19,16 +19,16 @@ public class CaptureTests
         Assert.Equal("https://ingest.monitor.io/e", envelope.Request.Uri.AbsoluteUri);
         Assert.Equal("application/x-sentry-envelope", envelope.Request.ContentType);
         Assert.Equal("gzip", string.Join(",", envelope.Request.Message.Content!.Headers.ContentEncoding));
-        Assert.Equal("monitorio-dotnet", envelope.Request.Header("User-Agent"));
+        Assert.Equal(MonitorioClient.UserAgent, envelope.Request.Header("User-Agent"));
         Assert.Equal(
-            $"Sentry sentry_key={CaptureHarness.IngestKey}, sentry_version=7, sentry_client={MonitorioClient.UserAgent}",
+            $"Sentry sentry_key={CaptureHarness.IngestKey}, sentry_version=7, sentry_client={EventBuilder.SdkName}/{EventBuilder.SdkVersion}",
             envelope.Request.Header("X-Sentry-Auth"));
         Assert.Null(envelope.Request.Message.Headers.Authorization);
 
         Assert.Equal(eventId, envelope.Header.GetProperty("event_id").GetString());
         Assert.Matches(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$", envelope.Header.GetProperty("sent_at").GetString());
         Assert.Equal("monitorio-dotnet", envelope.Header.GetProperty("sdk").GetProperty("name").GetString());
-        Assert.Equal(MonitorioClient.UserAgent, "monitorio-dotnet/" + envelope.Header.GetProperty("sdk").GetProperty("version").GetString());
+        Assert.Equal(EventBuilder.SdkVersion, envelope.Header.GetProperty("sdk").GetProperty("version").GetString());
         Assert.Equal($"https://{CaptureHarness.IngestKey}@ingest.monitor.io/1", envelope.Header.GetProperty("dsn").GetString());
 
         Assert.Equal("event", envelope.ItemHeader.GetProperty("type").GetString());

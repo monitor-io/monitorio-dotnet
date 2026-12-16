@@ -30,7 +30,7 @@ internal static class EventBuilder
     public const int MaxRequestEntries = 200;
     public const int MaxLogEntryParams = 100;
 
-    public static readonly string SdkVersion = MonitorioClient.UserAgent.Substring(SdkName.Length + 1);
+    public static readonly string SdkVersion = MonitorioClient.SdkToken.Substring(SdkName.Length + 1);
 
     private static readonly DateTimeOffset AppStartTime = ReadProcessStartTime();
     private static readonly string? EntryAssemblyName = ReadEntryAssemblyName();
